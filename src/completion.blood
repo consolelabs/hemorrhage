@@ -1,6 +1,6 @@
 namespace hemorrhage.completion
 
-const ZSH: str = r#"#compdef hemorrhage
+const ZSH: str = r#"#compdef hemorrhage hem
 _hemorrhage() {
   local -a commands
   commands=(
@@ -12,7 +12,7 @@ _hemorrhage() {
     'installer:remove installer files'
     'history:see what was removed'
     'completion:complete commands with tab'
-    'update:rebuild from the newest source'
+    'update:get the newest version'
     'remove:remove hemorrhage itself'
   )
   if (( CURRENT == 2 )); then
@@ -36,7 +36,7 @@ _hemorrhage() {
   esac
 }
 (( $+functions[compdef] )) || { autoload -Uz compinit && compinit; }
-compdef _hemorrhage hemorrhage
+compdef _hemorrhage hemorrhage hem
 "#
 
 const BASH: str = r#"_hemorrhage() {
@@ -59,7 +59,7 @@ const BASH: str = r#"_hemorrhage() {
   fi
   COMPREPLY=($(compgen -W "$words" -- "$cur"))
 }
-complete -o default -F _hemorrhage hemorrhage
+complete -o default -F _hemorrhage hemorrhage hem
 "#
 
 const FISH: str = r#"complete -c hemorrhage -f
@@ -71,7 +71,7 @@ complete -c hemorrhage -n __fish_use_subcommand -a purge -d 'remove project left
 complete -c hemorrhage -n __fish_use_subcommand -a installer -d 'remove installer files'
 complete -c hemorrhage -n __fish_use_subcommand -a history -d 'see what was removed'
 complete -c hemorrhage -n __fish_use_subcommand -a completion -d 'complete commands with tab'
-complete -c hemorrhage -n __fish_use_subcommand -a update -d 'rebuild from the newest source'
+complete -c hemorrhage -n __fish_use_subcommand -a update -d 'get the newest version'
 complete -c hemorrhage -n __fish_use_subcommand -a remove -d 'remove hemorrhage itself'
 complete -c hemorrhage -n '__fish_seen_subcommand_from clean' -l dry-run
 complete -c hemorrhage -n '__fish_seen_subcommand_from clean' -l all
@@ -105,7 +105,10 @@ complete -c hemorrhage -n '__fish_seen_subcommand_from completion' -a fish
 complete -c hemorrhage -n '__fish_seen_subcommand_from update' -l force
 complete -c hemorrhage -n '__fish_seen_subcommand_from remove' -l dry-run
 complete -c hemorrhage -n '__fish_seen_subcommand_from analyze purge' -F
+complete -c hem -w hemorrhage
 "#
+
+pub const FISH_SHORT: str = "complete -c hem -w hemorrhage\n"
 
 pub const MARK: str = "# hemorrhage shell completion"
 
@@ -152,6 +155,8 @@ fn readable(path: str) -> bool needs { std.sys.Fs } {
 fn put(home: str, shell: str, path: str) -> bool needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Fs } {
     if shell == "fish" {
         std.sys.Fs.make_dir_all("$home/.config/fish/completions") catch { std.sys.IoError { .. } => return false }
+        let short = "$home/.config/fish/completions/hem.fish"
+        if !hemorrhage.config.exists(short) && !hemorrhage.kit.replace_text(short, FISH_SHORT) { return false }
         return hemorrhage.kit.replace_text(path, FISH)
     }
     if !readable(path) { return false }

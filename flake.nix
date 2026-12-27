@@ -16,7 +16,7 @@
 
         src = pkgs.fetchurl {
           url = "https://github.com/consolelabs/hemorrhage/releases/download/v0.1.0/hemorrhage-macos-arm64.tar.gz";
-          hash = "sha256-0sTUU85iqtRHcE8Rxsl4SAWSM1PQPWnipu6UjffIO08=";
+          hash = "sha256-jJXFXuUxAnYVGG2nqsOmO43Z7VoFnKMGCnAZZaZftdo=";
         };
         sourceRoot = ".";
 
@@ -27,6 +27,7 @@
         installPhase = ''
           runHook preInstall
           install -Dm755 hemorrhage $out/bin/hemorrhage
+          ln -s hemorrhage $out/bin/hem
           runHook postInstall
         '';
 

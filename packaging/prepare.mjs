@@ -1,7 +1,7 @@
 #!/usr/bin/env -S node --experimental-strip-types --no-warnings
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import { missing, repo, site } from "../site/src/site.config.ts"
 
@@ -49,9 +49,10 @@ const macos = run("otool", ["-l", binary]).match(/minos (\d+)/)[1]
 const system = systems[macos]
 if (!system) stop([`the build needs macOS ${macos}. add it to "systems" in packaging/prepare.mjs.`])
 
+symlinkSync(name, join(out, "hem"))
 run(
   "tar",
-  ["--no-xattrs", "--no-mac-metadata", "--uid", "0", "--gid", "0", "--uname", "root", "--gname", "wheel", "-czf", tarball, "-C", out, name],
+  ["--no-xattrs", "--no-mac-metadata", "--uid", "0", "--gid", "0", "--uname", "root", "--gname", "wheel", "-czf", tarball, "-C", out, name, "hem"],
   { env: { ...process.env, COPYFILE_DISABLE: "1" } },
 )
 
@@ -62,7 +63,6 @@ const values = {
   repo,
   owner: site.owner,
   homepage: `https://${site.domain}/`,
-  npm: site.npm,
   port: site.port,
   tarball: site.tarball,
   distname: site.tarball.replace(/\.tar\.gz$/, ""),
@@ -91,14 +91,8 @@ const fill = (template, path) => {
 }
 
 fill("hemorrhage.rb", join(out, "homebrew-tap/Formula", `${name}.rb`))
-fill("package.json", join(out, "npm/package.json"))
 fill("Portfile", join(out, "macports/sysutils", site.port, "Portfile"))
 fill("flake.nix", join(top, "flake.nix"))
 fill("install.sh", join(top, "site/public/install.sh"))
-
-mkdirSync(join(out, "npm/bin"))
-copyFileSync(binary, join(out, "npm/bin", name))
-chmodSync(join(out, "npm/bin", name), 0o755)
-for (const file of ["README.md", "LICENSE"]) copyFileSync(join(top, file), join(out, "npm", file))
 
 console.log([`\n${name} ${version} is ready to publish:`, ...made.map((path) => `  ${relative(top, path)}`), "\nnext: packaging/README.md"].join("\n"))

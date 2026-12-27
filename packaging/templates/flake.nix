@@ -27,6 +27,7 @@
         installPhase = ''
           runHook preInstall
           install -Dm755 hemorrhage $out/bin/hemorrhage
+          ln -s hemorrhage $out/bin/hem
           runHook postInstall
         '';
 

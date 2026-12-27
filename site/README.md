@@ -14,7 +14,7 @@ Fill in `src/site.config.ts`:
 - `owner`: the GitHub account or organisation
 - `domain`: where the site lives, without `https://`
 
-The build lists what is still missing. Every install command and link is made from that file. If a package gets a different name somewhere, change `brew`, `npm`, `port` or `tarball` there. To drop a way to install, delete its line from `methods`.
+The build lists what is still missing. Every install command and link is made from that file. If a package gets a different name somewhere, change `brew`, `port` or `tarball` there. To drop a way to install, delete its line from `methods`.
 
 The same blanks are in two files outside the site, and the build does not check them:
 

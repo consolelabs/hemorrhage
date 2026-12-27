@@ -10,7 +10,7 @@ You look and explain. The user deletes, in their own terminal. The only delete y
 
 ## Get the command
 
-Check with `hemorrhage --version`. If it's missing:
+Check with `hemorrhage --version`. `hem` is a shorter name for the same command. If it's missing:
 
 1. Check the Mac. `uname -sm` must say `Darwin arm64`, and `sw_vers -productVersion` must be 15 or higher. If not, tell the user it won't run here and stop.
 2. Tell the user which line you're about to run, then use the first that fits.
@@ -21,13 +21,7 @@ With Homebrew:
 brew install consolelabs/tap/hemorrhage
 ```
 
-With npm:
-
-```sh
-npm install -g @consolelabs/hemorrhage
-```
-
-With neither:
+Without Homebrew:
 
 ```sh
 mkdir -p ~/.local/bin && curl -fsSL https://github.com/consolelabs/hemorrhage/releases/latest/download/hemorrhage-macos-arm64.tar.gz | tar xz -C ~/.local/bin

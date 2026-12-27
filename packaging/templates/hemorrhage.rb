@@ -10,9 +10,11 @@ class Hemorrhage < Formula
 
   def install
     bin.install "hemorrhage"
+    bin.install_symlink "hemorrhage" => "hem"
   end
 
   test do
     assert_match version.to_s, shell_output("#{bin}/hemorrhage --version")
+    assert_match version.to_s, shell_output("#{bin}/hem --version")
   end
 end

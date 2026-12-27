@@ -34,4 +34,5 @@ build               {}
 
 destroot {
     xinstall -m 0755 ${worksrcpath}/hemorrhage ${destroot}${prefix}/bin/
+    ln -s hemorrhage ${destroot}${prefix}/bin/hem
 }

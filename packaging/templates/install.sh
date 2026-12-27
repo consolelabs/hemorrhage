@@ -27,11 +27,16 @@ main() {
   tar xzf "$tmp/$file" -C "$tmp"
   mkdir -p "$dir"
   mv -f "$tmp/hemorrhage" "$dir/hemorrhage"
+  short=""
+  if [ ! -e "$dir/hem" ] || [ "$(readlink "$dir/hem")" = hemorrhage ]; then
+    ln -sf hemorrhage "$dir/hem"
+    short=", or hem for short"
+  fi
   printf 'installed %s in %s\n' "$("$dir/hemorrhage" --version)" "$dir"
 
   case ":$PATH:" in
-    *":$dir:"*) printf 'start it with: hemorrhage\n' ;;
-    *) printf 'that folder is not on your path yet. add this line to ~/.zshrc, then open a new terminal:\n  export PATH="%s:$PATH"\n' "$dir" ;;
+    *":$dir:"*) printf 'start it with: hemorrhage%s\n' "$short" ;;
+    *) printf 'that folder is not on your path yet. add this line to ~/.zshrc, then open a new terminal:\n  export PATH="%s:$PATH"\nstart it with: hemorrhage%s\n' "$dir" "$short" ;;
   esac
 }
 

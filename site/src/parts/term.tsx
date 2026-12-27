@@ -12,7 +12,7 @@ export function Screen({ command, hint, children, keys, onKeyDown }: { command: 
     >
       <p className="mb-4 flex flex-wrap justify-between gap-x-8">
         <span className="text-soft">
-          <span className="font-bold text-hot">❯</span> hemorrhage {command}
+          <span className="font-bold text-hot">❯</span> hem {command}
         </span>
         {hint && (
           <span className="font-sans">

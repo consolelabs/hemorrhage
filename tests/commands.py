@@ -137,7 +137,10 @@ def completions():
             check(f"{shell} accepts the script", subprocess.run([shell, "-n"], input=text, text=True, capture_output=True).returncode == 0)
     got = subprocess.run(["bash", "-c", f'eval "$({BIN} completion bash)"; COMP_WORDS=(hemorrhage un); COMP_CWORD=1; _hemorrhage; echo "${{COMPREPLY[@]}}"'], text=True, capture_output=True)
     check("bash completes a command", got.stdout.strip() == "uninstall", got)
+    got = subprocess.run(["bash", "-c", f'eval "$({BIN} completion bash)"; complete -p hem'], text=True, capture_output=True)
+    check("bash completes the short name too", "_hemorrhage hem" in got.stdout, got)
     shutil.copy(BIN, f"{home}/bin/hemorrhage")
+    os.symlink("hemorrhage", f"{home}/bin/hem")
     path = {"PATH": f"{home}/bin:/usr/bin:/bin", "SHELL": "/bin/zsh"}
     os.makedirs(f"{home}/dots")
     open(f"{home}/dots/zshrc", "w").write("export A=1\nalias x=y")
@@ -186,7 +189,7 @@ def completions():
     s.send("\r")
     code = s.finish()
     globals()["BIN"] = here
-    check("remove takes the program, the lines and the settings", code == 0 and not os.path.exists(tool) and open(f"{home}/.zshrc").read() == "export A=1\nalias x=y\n" and not os.path.exists(f"{home}/.config/hemorrhage"), (code, s.last()[-500:]))
+    check("remove takes the program, the lines and the settings", code == 0 and not os.path.exists(tool) and not os.path.lexists(f"{home}/bin/hem") and open(f"{home}/.zshrc").read() == "export A=1\nalias x=y\n" and not os.path.exists(f"{home}/.config/hemorrhage"), (code, s.last()[-500:]))
     check("settings go to the Trash, logs and other files stay", os.path.exists(f"{home}/.Trash/hemorrhage/whitelist") and os.path.exists(f"{home}/{LOGS}/operations.log") and os.path.exists(f"{home}/bin/other") and os.path.exists(here))
     shutil.rmtree(root)
 
@@ -194,8 +197,19 @@ def completions():
 def updates():
     root, home = home_of()
     shutil.copy(BIN, f"{home}/bin/hemorrhage")
-    r = subprocess.run([f"{home}/bin/hemorrhage", "update"], text=True, capture_output=True, stdin=subprocess.DEVNULL, env={"HOME": home, "PATH": "/usr/bin:/bin"})
-    check("update outside a source folder says so", r.returncode == 1 and "no downloads yet" in r.stdout, r)
+
+    def told(path):
+        r = subprocess.run([path, "update"], text=True, capture_output=True, stdin=subprocess.DEVNULL, env={"HOME": home, "PATH": "/usr/bin:/bin"})
+        return r.stdout if r.returncode == 1 else ""
+    real = os.path.realpath(home)
+    check("update of a downloaded copy names its folder", f'| tar xz -C "{real}/bin"' in told(f"{home}/bin/hemorrhage"))
+    for folder, line in [(".local/bin", "https://hemorrhage.console.so/install.sh | sh"), ("brew/Cellar/hemorrhage/0.1.0/bin", "brew upgrade hemorrhage"), ("mise/installs/github-consolelabs-hemorrhage/0.1.0", "mise upgrade github:consolelabs/hemorrhage")]:
+        os.makedirs(f"{home}/{folder}", exist_ok=True)
+        shutil.copy(BIN, f"{home}/{folder}/hemorrhage")
+        link = f"{home}/bin/linked"
+        os.symlink(f"{home}/{folder}/hemorrhage", link)
+        check(f"update names the command for {folder}", line in told(f"{home}/{folder}/hemorrhage") and line in told(link))
+        os.remove(link)
     src = f"{home}/src-tree"
     os.makedirs(f"{src}/src")
     open(f"{src}/package.blood", "w").write('Package {\n    name: "hemorrhage"\n}\n')

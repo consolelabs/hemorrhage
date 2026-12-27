@@ -26,12 +26,24 @@ fn failed(l: hemorrhage.screen.Look, why: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
+pub fn command_for(home: str, own: str, writable: bool) -> str {
+    let site = "curl -fsSL https://hemorrhage.console.so/install.sh | sh"
+    if own.is_empty() || own == "$home/.local/bin/hemorrhage" { return site }
+    if own.contains("/Cellar/hemorrhage/") { return "brew upgrade hemorrhage" }
+    if own.starts_with("/nix/store/") { return "nix profile upgrade hemorrhage" }
+    if own.contains("/installs/github-consolelabs-hemorrhage") { return "mise upgrade github:consolelabs/hemorrhage" }
+    if own == "/opt/local/bin/hemorrhage" { return "sudo port selfupdate && sudo port upgrade hemorrhage" }
+    let dir = hemorrhage.rules.split_last(own).0
+    "curl -fsSL https://github.com/consolelabs/hemorrhage/releases/latest/download/hemorrhage-macos-arm64.tar.gz | ${if writable { "" } else { "sudo " }}tar xz -C \"$dir\""
+}
+
 pub fn run(c: hemorrhage.kit.Ctx, force: bool) -> u8 needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let l = c.look
     let own = own_path()
     let dir = source_of(own)
     if dir.is_empty() {
-        hemorrhage.kit.summary(l, "update", ["hemorrhage has no downloads yet, so there's nothing to fetch.", l.gray("run update from the copy inside its source folder to rebuild it.")])
+        let folder = hemorrhage.rules.split_last(own).0
+        hemorrhage.kit.summary(l, "update", ["you have version ${hemorrhage.VERSION}. to get the newest one, run this:", "", command_for(c.home, own, hemorrhage.admin.writable(folder))])
         return 1
     }
     if !force && newest(dir) <= hemorrhage.clean.changed_at(own) {

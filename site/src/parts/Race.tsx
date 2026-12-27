@@ -7,8 +7,8 @@ import { useStrike } from "../ui/strike"
 import { Tabs, TabsList, TabsTab } from "../ui/tabs"
 
 const runs = {
-  clean: { ours: 5.2, theirs: 241, times: 46 },
-  purge: { ours: 1.8, theirs: 16.2, times: 9 },
+  clean: { ours: 4.1, theirs: 224, times: 54 },
+  purge: { ours: 1.4, theirs: 13.1, times: 9 },
 }
 type Run = keyof typeof runs
 
@@ -142,9 +142,9 @@ export function Race() {
             0 s
           </span>
         </div>
-        <p className="hush mt-6 max-w-[74ch] text-pretty">this runs in real time. same mac, same disk, previews only. average of two runs on an M4 Pro, 27 december 2026.</p>
+        <p className="hush mt-6 max-w-[74ch] text-pretty">this runs in real time. same mac, same disk, previews only. middle of three runs on an M4 Pro, 27 december 2026.</p>
         <p className="sr-only">
-          clean took hemorrhage 5.2 seconds and the other tool 4 minutes 1 second. purge took 1.8 seconds and 16.2 seconds.
+          clean took hemorrhage 4.1 seconds and the other tool 3 minutes 44 seconds. purge took 1.4 seconds and 13.1 seconds.
         </p>
       </div>
     </section>

@@ -25,13 +25,13 @@
 </p>
 
 <p align="center">
-  <img alt="hemorrhage clean: a list of caches with their sizes, 41.51GB selected" src=".github/images/clean.png" width="100%">
+  <img alt="hem clean: a list of caches with their sizes, 41.51GB selected" src=".github/images/clean.png" width="100%">
 </p>
 
 <table>
   <tr>
-    <td width="50%"><img alt="hemorrhage analyze: folders by size, with bars" src=".github/images/analyze.png"></td>
-    <td width="50%"><img alt="hemorrhage status: a health score, a heartbeat, and bars for cpu, memory, disk and battery" src=".github/images/status.png"></td>
+    <td width="50%"><img alt="hem analyze: folders by size, with bars" src=".github/images/analyze.png"></td>
+    <td width="50%"><img alt="hem status: a health score, a heartbeat, and bars for cpu, memory, disk and battery" src=".github/images/status.png"></td>
   </tr>
 </table>
 
@@ -58,7 +58,6 @@ brew install consolelabs/tap/hemorrhage
 | With | Run |
 |---|---|
 | <img alt="curl" src="https://img.shields.io/badge/curl-0a0a0a?style=flat-square&logo=curl&logoColor=dc1f3a"> | `curl -fsSL https://hemorrhage.console.so/install.sh \| sh` |
-| <img alt="npm" src="https://img.shields.io/badge/npm-0a0a0a?style=flat-square&logo=npm&logoColor=dc1f3a"> | `npm install -g @consolelabs/hemorrhage` |
 | <img alt="nix" src="https://img.shields.io/badge/nix-0a0a0a?style=flat-square&logo=nixos&logoColor=dc1f3a"> | `nix profile install github:consolelabs/hemorrhage` |
 | <img alt="mise" src="https://img.shields.io/badge/mise-0a0a0a?style=flat-square"> | `mise use -g github:consolelabs/hemorrhage` |
 | <img alt="macports" src="https://img.shields.io/badge/macports-0a0a0a?style=flat-square&logo=macports&logoColor=dc1f3a"> | `sudo port install hemorrhage`, once MacPorts has accepted it |
@@ -82,16 +81,16 @@ cd hemorrhage && ./build.sh
 
 ## Commands
 
-Run `hemorrhage` for the menu, or go straight to a command:
+Run `hem` for the menu, or go straight to a command. The full name, `hemorrhage`, works too.
 
 | | Command | What it does | Where things go |
 |:-:|---|---|---|
-| <img alt="" src=".github/icons/clean.svg" width="24"> | `hemorrhage clean` | Frees up caches and logs | Deleted for good |
-| <img alt="" src=".github/icons/uninstall.svg" width="24"> | `hemorrhage uninstall` | Removes apps and what they leave | Trash |
-| <img alt="" src=".github/icons/analyze.svg" width="24"> | `hemorrhage analyze` | Shows what fills your disk | Trash |
-| <img alt="" src=".github/icons/status.svg" width="24"> | `hemorrhage status` | Shows how your Mac is doing | Nothing is removed |
-| <img alt="" src=".github/icons/purge.svg" width="24"> | `hemorrhage purge` | Removes project leftovers | Deleted for good |
-| <img alt="" src=".github/icons/installer.svg" width="24"> | `hemorrhage installer` | Removes installer files | Deleted for good |
+| <img alt="" src=".github/icons/clean.svg" width="24"> | `hem clean` | Frees up caches and logs | Deleted for good |
+| <img alt="" src=".github/icons/uninstall.svg" width="24"> | `hem uninstall` | Removes apps and what they leave | Trash |
+| <img alt="" src=".github/icons/analyze.svg" width="24"> | `hem analyze` | Shows what fills your disk | Trash |
+| <img alt="" src=".github/icons/status.svg" width="24"> | `hem status` | Shows how your Mac is doing | Nothing is removed |
+| <img alt="" src=".github/icons/purge.svg" width="24"> | `hem purge` | Removes project leftovers | Deleted for good |
+| <img alt="" src=".github/icons/installer.svg" width="24"> | `hem installer` | Removes installer files | Deleted for good |
 
 `uninstall --permanent` deletes for good. For an app from Homebrew, Homebrew deletes the app and its other files go to the Trash.
 
@@ -105,11 +104,11 @@ Run `hemorrhage` for the menu, or go straight to a command:
 
 | Command | What it does |
 |---|---|
-| `hemorrhage history` | Shows what was removed |
-| `hemorrhage completion` | Completes commands with Tab |
-| `hemorrhage update` | Rebuilds a copy you built from source |
-| `hemorrhage remove` | Removes hemorrhage itself |
-| `hemorrhage --help` | Lists every option |
+| `hem history` | Shows what was removed |
+| `hem completion` | Completes commands with Tab |
+| `hem update` | Shows how to get the newest version, or rebuilds a copy you built from source |
+| `hem remove` | Removes hemorrhage itself |
+| `hem --help` | Lists every option |
 
 </details>
 
@@ -159,7 +158,7 @@ With your password it only runs Apple's own tools, one step at a time, and only 
 | Where | What |
 |---|---|
 | `~/.config/hemorrhage/whitelist` | Paths that `clean` and `purge` never touch, one per line |
-| `~/.config/hemorrhage/purge_paths` | Folders that `purge` looks in. `hemorrhage purge --paths` opens it in your editor |
+| `~/.config/hemorrhage/purge_paths` | Folders that `purge` looks in. `hem purge --paths` opens it in your editor |
 | `~/Library/Application Support/hemorrhage` | A log of everything removed |
 | `--still` or `HEMORRHAGE_STILL=1` | Turns the animation off |
 | `NO_COLOR` | Turns colour off |
@@ -174,10 +173,12 @@ Listing only, on one M4 Pro Mac, 27 December 2026:
 
 | | Hemorrhage | Mole |
 |---|--:|--:|
-| `clean --dry-run` | **3.5 s** | 302 s |
-| `purge --dry-run` | **4.7 s** | 140 s |
+| `clean --dry-run` | **4.1 s** | 224 s |
+| `purge --dry-run` | **1.4 s** | 13.1 s |
 
-Hemorrhage is the middle of three runs. Mole ran once each, earlier that day, while other work was running on the same Mac. Treat this as a first look, not a fair race.
+Each number is the middle of three runs. The two tools took turns on the same Mac, with little else running. Every run is in `bench/speed.txt`.
+
+Both ran without a keyboard. In that mode, Mole 1.78.0 checks every project folder for `purge` but lists only the ones that have been quiet for a week.
 
 Run it yourself with `bench/compare.sh`. It only uses preview modes. Set `MOLE` to choose a Mole build and `LIMIT` to change the time limit in seconds.
 

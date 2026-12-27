@@ -14,8 +14,10 @@ pub const HELP: str = r#"hemorrhage: see what your Mac can lose
 
   hemorrhage history          see what was removed
   hemorrhage completion       complete commands with tab
-  hemorrhage update           rebuild from the newest source
+  hemorrhage update           get the newest version
   hemorrhage remove           remove hemorrhage itself
+
+  hem                         the same thing, shorter to type
 
   --dry-run, -n               go through everything, delete nothing
   --json                      print JSON: clean, purge, analyze, status, history
@@ -35,7 +37,7 @@ pub const HELP: str = r#"hemorrhage: see what your Mac can lose
   status --watch              print a reading every second
   status --interval 5s        time between readings
   history --limit N           how many to show, up to 200
-  update --force              rebuild even if nothing changed
+  update --force              from source: rebuild even if nothing changed
   --all                       clean: also show what filled up again since you cleaned
                               plain list: show every place
   --threads N                 scan with N threads (default 8, or one per core)

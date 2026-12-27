@@ -556,3 +556,15 @@ test "links that brew drops come back, and only those" {
         } catch { std.sys.IoError { .. } => { assert false } }
     }
 }
+
+test "update names the command that fits the install" {
+    let h = "/Users/a"
+    assert hemorrhage.update.command_for(h, "/opt/homebrew/Cellar/hemorrhage/0.1.0/bin/hemorrhage", true) == "brew upgrade hemorrhage"
+    assert hemorrhage.update.command_for(h, "/nix/store/abc-hemorrhage-0.1.0/bin/hemorrhage", false) == "nix profile upgrade hemorrhage"
+    assert hemorrhage.update.command_for(h, "/Users/a/.local/share/mise/installs/github-consolelabs-hemorrhage/0.1.0/hemorrhage", true) == "mise upgrade github:consolelabs/hemorrhage"
+    assert hemorrhage.update.command_for(h, "/opt/local/bin/hemorrhage", false) == "sudo port selfupdate && sudo port upgrade hemorrhage"
+    assert hemorrhage.update.command_for(h, "/Users/a/.local/bin/hemorrhage", true) == "curl -fsSL https://hemorrhage.console.so/install.sh | sh"
+    assert hemorrhage.update.command_for(h, "", false) == "curl -fsSL https://hemorrhage.console.so/install.sh | sh"
+    assert hemorrhage.update.command_for(h, "/usr/local/bin/hemorrhage", false).ends_with("| sudo tar xz -C \"/usr/local/bin\"")
+    assert hemorrhage.update.command_for(h, "/Users/a/my tools/hemorrhage", true).ends_with("| tar xz -C \"/Users/a/my tools\"")
+}

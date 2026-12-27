@@ -17,15 +17,17 @@ pub fn parts(home: str) -> Vec<Part> needs { hemorrhage.procs.Kernel, std.sys.En
     places.push("/usr/local/bin")
     places.push("/opt/homebrew/bin")
     places.push(hemorrhage.rules.split_last(own).0.clone())
-    for d in places {
-        let p = "$d/hemorrhage"
-        if !d.starts_with("/") || seen.contains(p) || !hemorrhage.config.exists(p) { continue }
-        seen.push(p.clone())
-        if !is_ours(p) { continue }
-        if !hemorrhage.update.source_of(p).is_empty() {
-            out.push(Part { path: p, how: "keep", note: "in its source folder" })
-        } else {
-            out.push(Part { path: p, how: "delete", note: "program" })
+    for name in ["hem", "hemorrhage"] {
+        for d in places {
+            let p = "$d/$name"
+            if !d.starts_with("/") || seen.contains(p) || !hemorrhage.config.exists(p) { continue }
+            seen.push(p.clone())
+            if !is_ours(p) { continue }
+            if !hemorrhage.update.source_of(p).is_empty() {
+                out.push(Part { path: p, how: "keep", note: "in its source folder" })
+            } else {
+                out.push(Part { path: p, how: "delete", note: if name == "hem" { "short name" } else { "program" } })
+            }
         }
     }
     for f in [".zshrc", ".bashrc", ".bash_profile"] {
@@ -35,6 +37,8 @@ pub fn parts(home: str) -> Vec<Part> needs { hemorrhage.procs.Kernel, std.sys.En
     }
     let fish = "$home/.config/fish/completions/hemorrhage.fish"
     if hemorrhage.config.exists(fish) { out.push(Part { path: fish, how: "delete", note: "fish completion" }) }
+    let fish_short = "$home/.config/fish/completions/hem.fish"
+    if hemorrhage.kit.text(fish_short) == hemorrhage.completion.FISH_SHORT { out.push(Part { path: fish_short, how: "delete", note: "fish completion" }) }
     let config = hemorrhage.config.folder(home)
     if hemorrhage.config.exists(config) { out.push(Part { path: config, how: "trash", note: "your settings" }) }
     let logs = hemorrhage.journal.folder(home)
@@ -45,7 +49,7 @@ pub fn parts(home: str) -> Vec<Part> needs { hemorrhage.procs.Kernel, std.sys.En
 fn act(c: hemorrhage.kit.Ctx, p: Part) -> bool needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Fs, std.sys.Process } {
     if p.how == "edit" { return hemorrhage.kit.replace_text(p.path, hemorrhage.completion.without(hemorrhage.kit.text(p.path))) }
     if p.how == "trash" { return hemorrhage.trash.send(c.home, c.real, p.path) }
-    if p.note == "program" && !is_ours(p.path) { return false }
+    if (p.note == "program" || p.note == "short name") && !is_ours(p.path) { return false }
     hemorrhage.kit.delete_file(p.path)
 }
 

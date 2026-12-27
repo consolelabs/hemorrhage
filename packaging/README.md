@@ -4,7 +4,7 @@
 
 ## Once
 
-1. Sign in with `gh auth login` and `npm login`. Your npm account needs publish rights in the `consolelabs` organisation, and npm asks for two-factor sign-in when you publish.
+1. Sign in with `gh auth login`.
 2. Clone the Homebrew tap next to this folder:
 
    ```sh
@@ -15,7 +15,7 @@
 
 ## Every release
 
-Replace `VERSION`. Keep this order: steps 4 to 7 need the GitHub release from step 3.
+Replace `VERSION`. Keep this order: steps 4 to 6 need the GitHub release from step 3.
 
 1. Set `VERSION` in `src/main.blood`, then prepare:
 
@@ -47,16 +47,10 @@ Replace `VERSION`. Keep this order: steps 4 to 7 need the GitHub release from st
    git push -u origin hemorrhage-VERSION && gh pr create --fill
    ```
 
-5. npm:
+5. The website, if anything in `site/` changed: `pnpm run deploy` in `site/`. `install.sh` always takes the newest release, so a new version alone needs no deploy.
 
-   ```sh
-   npm publish ./.build/release/npm
-   ```
+6. MacPorts: copy `.build/release/macports/sysutils/hemorrhage` into a fork of `macports/macports-ports`, put your GitHub name in `maintainers`, run `port lint --nitpick hemorrhage`, and open a pull request. `port install` works only after they merge it.
 
-6. `curl`: build the site with `pnpm build` in `site/`, then put `site/dist` on your host. `install.sh` is in it.
+## New releases take a day in mise
 
-7. MacPorts: copy `.build/release/macports/sysutils/hemorrhage` into a fork of `macports/macports-ports`, put your GitHub name in `maintainers`, run `port lint --nitpick hemorrhage`, and open a pull request. `port install` works only after they merge it.
-
-## New releases take a day in mise and pnpm
-
-Both skip versions younger than 24 hours. To install one sooner with mise, add `--minimum-release-age 0s`.
+mise skips versions younger than 24 hours. To install one sooner, add `--minimum-release-age 0s`.

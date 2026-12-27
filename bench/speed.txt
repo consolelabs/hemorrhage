@@ -1,0 +1,15 @@
+clean --dry-run, 27 Dec 2026 14:46, Apple M4 Pro, macOS 26.6.2, stdin closed
+round 1  hemorrhage                 4.19 s  cpu     5.05 s  exit 0  load before { 2.90 8.13 8.64 }
+round 1  other cleaning tool      224.56 s  cpu   328.67 s  exit 0  load before { 2.99 8.06 8.61 }
+round 2  other cleaning tool      223.06 s  cpu   326.78 s  exit 0  load before { 4.06 5.96 7.54 }
+round 2  hemorrhage                 4.13 s  cpu     6.31 s  exit 0  load before { 4.38 5.08 6.75 }
+round 3  hemorrhage                 3.47 s  cpu     7.31 s  exit 0  load before { 4.35 5.06 6.74 }
+round 3  other cleaning tool      223.77 s  cpu   329.10 s  exit 0  load before { 4.35 5.06 6.74 }
+
+purge --dry-run, 27 Dec 2026 15:42, Apple M4 Pro, macOS 26.6.2, stdin closed
+round 1  hemorrhage                 1.53 s  cpu     4.88 s  exit 0  load before { 2.32 2.66 4.02 }
+round 1  other cleaning tool       13.74 s  cpu    16.95 s  exit 0  load before { 2.32 2.66 4.02 }
+round 2  other cleaning tool       12.78 s  cpu    16.61 s  exit 0  load before { 2.48 2.68 4.00 }
+round 2  hemorrhage                 1.37 s  cpu     4.85 s  exit 0  load before { 2.49 2.67 3.98 }
+round 3  hemorrhage                 1.44 s  cpu     4.20 s  exit 0  load before { 2.45 2.66 3.97 }
+round 3  other cleaning tool       13.07 s  cpu    17.15 s  exit 0  load before { 2.45 2.66 3.97 }
