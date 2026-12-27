@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+@font-face { font-family: "Kinky"; src: url("/fonts/openmono-kinky-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Kinky"; src: url("/fonts/openmono-brand-500.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Kinky"; src: url("/fonts/openmono-brand-700.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Term"; src: url("/fonts/openmono-regular-latin.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Term"; src: url("/fonts/openmono-bold-latin.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Anton"; src: url("/fonts/anton.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+
+@custom-variant can-hover (@media (hover: hover) and (pointer: fine) { &:hover });
+
+@theme {
+  --font-sans: "Kinky", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-term: "Term", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-shout: "Anton", Impact, sans-serif;
+  --color-ground: #0a0a0a;
+  --color-raise: #141414;
+  --color-lift: #1f1f1f;
+  --color-ink: #f2f2f2;
+  --color-soft: #a6a6a6;
+  --color-faint: #7e7e7e;
+  --color-red: #dc1f3a;
+  --color-hot: #f23652;
+  --color-label: #ea2c47;
+  --color-vein: #a8162c;
+  --color-lip: #5d0f1c;
+  --text-term: 0.875rem;
+  --text-term--line-height: 1.75rem;
+  --text-body: 1rem;
+  --text-body--line-height: 1.625rem;
+  --text-head: clamp(1.75rem, 1.2rem + 1.9vw, 2.75rem);
+  --text-head--line-height: 1.15;
+  --text-hero: min(8.5vw, max(2.125rem, 0.9rem + 3.9vw), 4rem);
+  --text-hero--line-height: 1.16;
+  --ease-press: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-kick: linear(0, 0.32 9%, 0.79 20%, 1.03 31%, 1.1 40%, 1.07 52%, 1.01 68%, 0.995 80%, 1);
+}
+
+@layer base {
+  html { background: var(--color-ground); color-scheme: dark; scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+  body { margin: 0; min-height: 100vh; overflow-x: clip; background: var(--color-ground); color: var(--color-ink); font-family: var(--font-sans); font-size: var(--text-body); line-height: var(--text-body--line-height); font-feature-settings: "tnum"; -webkit-font-smoothing: antialiased; }
+  ::selection { background: var(--color-red); color: var(--color-ground); }
+  :focus-visible { outline: 2px solid var(--color-ink); outline-offset: 4px; }
+  h1, h2, h3, p, ul, ol, dl, dd, figure, pre { margin: 0; }
+  section[id] { scroll-margin-top: 72px; }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 1ms !important; animation-delay: 0ms !important; transition-duration: 1ms !important; transition-delay: 0ms !important; }
+  }
+}
+
+@layer components {
+  .page { width: min(1200px, 100% - 48px); margin-inline: auto; }
+  .band { padding-block: clamp(64px, 7.2vw, 112px); }
+  #try.band { padding-block: 64px clamp(64px, 6vw, 96px); }
+  .hush { color: var(--color-soft); }
+
+  @media (width >= 640px) { .grain { mask: url("/speck.svg") 0 0 / 260px 260px; } }
+
+  .link { color: var(--color-ink); text-decoration: underline; text-decoration-color: #5a5a5a; text-decoration-thickness: 1px; text-underline-offset: 0.3em; transition: text-decoration-color 0.15s; }
+  .go { color: var(--color-hot); text-decoration: none; transition: color 0.15s; }
+
+  .stamp { position: relative; z-index: 0; display: inline-block; padding-inline: 0.26em; color: var(--color-ground); font-weight: 700; white-space: nowrap; }
+  .stamp::before { content: ""; position: absolute; z-index: -1; inset: 0.05em 0; border-radius: 2px; background: var(--color-red); filter: url("#ink"); }
+  .stamp[data-tilt] { rotate: -2deg; }
+  .stamp[data-press] { animation: press 0.18s 0.42s var(--ease-press) backwards; }
+  .stamp-s { line-height: 1.3; }
+  .stamp-s::before { inset: 0; background: var(--color-label); filter: url("#ink-xs"); }
+
+  .key { position: relative; z-index: 0; display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 0.6em; height: 44px; padding-inline: 20px; border: 0; background: none; color: var(--color-ground); font: inherit; font-weight: 700; text-decoration: none; cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+  .key::before, .key::after { content: ""; position: absolute; inset: 0; border-radius: 2px; filter: url("#ink-s"); }
+  .key::before { z-index: -1; background: var(--color-label); transition: background-color 0.12s, transform 0.26s var(--ease-kick); }
+  .key::after { z-index: -2; transform: translateY(5px); background: var(--color-lip); }
+  .key > span { transition: transform 0.26s var(--ease-kick); }
+  .key:active::before, .key:active > span { transform: translateY(5px); transition-duration: 0.04s; }
+  .key[aria-disabled="true"] { color: var(--color-faint); cursor: default; }
+  .key[aria-disabled="true"]::before { background: var(--color-lift); transform: none; }
+  .key[aria-disabled="true"] > span { transform: none; }
+  .key[aria-disabled="true"]::after { background: var(--color-raise); }
+
+  .slide { position: absolute; bottom: 0; left: 0; width: 100%; height: 3px; background: var(--color-red); filter: url("#ink-xs"); clip-path: inset(0 var(--active-tab-right) 0 var(--active-tab-left)); transform: translateY(calc(var(--active-tab-bottom) * -1)); transition: clip-path 0.2s var(--ease-press), transform 0.2s var(--ease-press); }
+
+  .wait { visibility: hidden; }
+  .slam { animation: slam 0.24s var(--ease-press) backwards; }
+  .press { animation: press 0.18s var(--ease-press) backwards; }
+  .line { display: block; animation: rise 0.42s calc(var(--i, 0) * 45ms) var(--ease-press) backwards; }
+  p.line.flex { display: flex; }
+  .spill { animation: spill 0.4s var(--ease-press) backwards; }
+  .print { animation: print 0.09s steps(1) calc(var(--i, 0) * 12ms) backwards; }
+  .type { width: fit-content; animation: type 0.2s calc(var(--i, 0) * 60ms) steps(18) backwards; }
+  .tick { transition: transform 0.2s var(--ease-kick), opacity 0.06s; }
+  .tick-off { opacity: 0; transform: scale(0.3); transition: transform 0.1s var(--ease-press), opacity 0.1s; }
+  .grow { animation: grow 0.34s calc(var(--i, 0) * 14ms) var(--ease-press) backwards; }
+
+  @media (hover: hover) and (pointer: fine) {
+    .tab:hover { color: var(--color-ink); }
+    .link:hover { text-decoration-color: var(--color-red); }
+    .go:hover { color: var(--color-ink); }
+    .key:hover::before { background: var(--color-hot); }
+    .key[aria-disabled="true"]:hover::before { background: var(--color-lift); }
+  }
+
+  .hatch { --a: #2b2b2b; --b: #161616; background: repeating-linear-gradient(-45deg, var(--a) 0 2px, var(--b) 2px 7px); }
+  .hatch-red { --a: var(--color-vein); --b: var(--color-red); }
+  .hatch-bone { --a: #3c3c3c; --b: #c8c8c8; }
+  .hatch-grey { --a: #6b6b6b; --b: #474747; }
+}
+
+@keyframes press { from { opacity: 0; transform: scale(1.7); } }
+@keyframes slam { from { opacity: 0; transform: scale(1.35); } }
+@keyframes rise { from { opacity: 0; transform: translateY(14px); } }
+@keyframes spill { from { clip-path: inset(0 100% 0 0); } }
+@keyframes print { from { opacity: 0; } }
+@keyframes type { from { clip-path: inset(0 100% 0 0); } }
+@keyframes grow { from { clip-path: inset(0 100% 0 0); } }

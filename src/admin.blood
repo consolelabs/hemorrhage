@@ -1,0 +1,176 @@
+namespace hemorrhage.admin
+
+pub struct Admin { real: bool, sudo: str, base: str, uid: u32, ours: bool = false, refused: bool = false }
+
+@derive(Copy, Eq)
+pub enum Answer { Yes, Skip, Cancel }
+
+pub fn of(home: str, real: bool) -> Admin needs { hemorrhage.procs.Kernel } {
+    Admin { real, sudo: if real { "/usr/bin/sudo" } else { "$home/bin/sudo" }, base: if real { "" } else { "$home/disk" }, uid: hemorrhage.procs.Kernel.getuid() }
+}
+
+fn Admin.can_ask(a: Admin) -> bool needs { std.sys.Fs } { hemorrhage.config.exists(a.sudo) && (a.real || hemorrhage.config.exists("${a.base}/.hemorrhage-test")) }
+
+pub fn Admin.ready(a: Admin) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if !a.can_ask() { return false }
+    hemorrhage.tool.run([a.sudo.clone(), "-n", "/usr/bin/true"], "/", 10).code == 0
+}
+
+pub fn Admin.run(a: Admin, words: Vec<str>, seconds: u64) -> hemorrhage.tool.Got needs { std.sys.Process } {
+    let all: Vec<str> = [a.sudo.clone(), "-n"]
+    for w in words { all.push(w.clone()) }
+    hemorrhage.tool.run(all, "/", seconds)
+}
+
+pub fn Admin.ask(mut a: Admin, l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, name: str, about: str, skip: bool) -> Answer needs { hemorrhage.mac.Sys, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    if a.ready() { return .Yes }
+    if !a.can_ask() { return .Skip }
+    let was = (0u64, 0u64)
+    t.drain()
+    loop {
+        let size = hemorrhage.term.size()
+        if was.0 != size.rows || was.1 != size.cols {
+            was = (size.rows, size.cols)
+            let f = hemorrhage.term.Frame.new(l.color)
+            f.line("")
+            f.line("  ${l.head(name)}")
+            f.line("")
+            let line = ""
+            for w in about.split(" ") {
+                if !line.is_empty() && line.len() + w.len() + 5 > size.cols {
+                    f.line("  $line")
+                    line = ""
+                }
+                line = if line.is_empty() { w.clone() } else { "$line $w" }
+            }
+            f.line("  $line")
+            f.line("")
+            f.last("  enter ${l.gray(if size.cols < 60 { "unlock" } else { "type password" })}  ${if skip { "space ${l.gray("skip")}  " } else { "" }}esc ${l.gray(if name == "hemorrhage" { "quit" } else { "cancel" })}")
+            f.show()
+        }
+        let k = t.key(250)
+        if k == hemorrhage.term.Key.None || k == hemorrhage.term.Key.Other { continue }
+        if k == hemorrhage.term.Key.Space && skip { return .Skip }
+        if hemorrhage.term.menu_key(k) == hemorrhage.term.Key.Quit { return .Cancel }
+        if k == hemorrhage.term.Key.Enter { break }
+    }
+    t.close()
+    hemorrhage.kit.say("\n")
+    let got = hemorrhage.tool.attach([a.sudo.clone(), "-v", "-p", "  password: "])
+    t.reopen()
+    if got != 0 || !a.ready() {
+        a.refused = true
+        return .Skip
+    }
+    a.ours = true
+    .Yes
+}
+
+pub fn Admin.stay_awake(a: Admin) -> Option<std.sys.PipeChild> needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/sh")
+    for w in ["-c", "(while sleep $$2; do \"$$1\" -n -v || exit; done) > /dev/null 2>&1 & cat > /dev/null; kill $$!", "sh", a.sudo.clone(), if a.real { "50" } else { "1" }] { std.sys.arg(mut cmd, w) }
+    let c = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => return .None }
+    .Some(c)
+}
+
+pub fn nobody() -> Option<std.sys.PipeChild> { .None }
+
+pub fn sleep(move awake: Option<std.sys.PipeChild>) needs { std.sys.Process } {
+    match move awake {
+        .Some(c) => { let _ = std.sys.PipeChild.close_exit(move c) catch { std.sys.IoError { .. } => std.sys.Exit.Code { code: 1 } } }
+        .None => (),
+    }
+}
+
+pub fn Admin.end(mut a: Admin) needs { std.sys.Process } {
+    if a.ours { let _ = hemorrhage.tool.run([a.sudo.clone(), "-k"], "/", 5) }
+    a.ours = false
+}
+
+@derive(Copy)
+pub struct Facts { owner: u32, mode: u32, dir: bool, link: bool, links: u64 }
+
+pub fn facts(path: str) -> Option<Facts> needs { hemorrhage.mac.Sys } {
+    let st = hemorrhage.mac.RawStat { words: [0; 18] }
+    if hemorrhage.mac.Sys.lstat(std.bytes.of_str(hemorrhage.mac.c_path(path)), mut st) != 0 { return .None }
+    let mode = ((st.words[0].to_u64() >> 32) & 65535).to_u32()
+    .Some(Facts { owner: (st.words[2].to_u64() & 4294967295).to_u32(), mode, dir: mode & 61440 == 16384, link: mode & 61440 == 40960, links: st.words[0].to_u64() >> 48 })
+}
+
+pub fn writable(path: str) -> bool needs { hemorrhage.mac.Sys } { hemorrhage.mac.Sys.access(std.bytes.of_str(hemorrhage.mac.c_path(path)), 2) == 0 }
+
+pub fn is_locked(f: Facts, boss: u32) -> bool { f.dir && !f.link && f.owner == boss && f.mode & 18 == 0 }
+
+pub fn Admin.locked(a: Admin, path: str, mut known: Map<str, bool>) -> bool needs { hemorrhage.mac.Sys } {
+    let at = hemorrhage.rules.split_last(path).0
+    let trail: Vec<str> = []
+    let ok = true
+    loop {
+        if at.is_empty() { at = "/" }
+        if known.contains(at) {
+            ok = known.get(at) ?? false
+            break
+        }
+        trail.push(at.clone())
+        ok = if facts(at) is .Some(f) { is_locked(f, if a.real { 0 } else { a.uid }) && (!a.real || !writable(at)) } else { false }
+        if !ok || at == "/" || at == a.base || (!a.real && at == hemorrhage.rules.split_last(a.base).0) { break }
+        at = hemorrhage.rules.split_last(at).0
+    }
+    for x in trail { known.insert(x.clone(), ok) }
+    ok
+}
+
+pub fn Admin.mine(a: Admin, path: str) -> bool needs { hemorrhage.mac.Sys } {
+    let f = match facts(path) {
+        .Some(x) => x,
+        .None => return false,
+    }
+    let up = hemorrhage.rules.split_last(path).0
+    let over = match facts(if up.is_empty() { "/" } else { up.clone() }) {
+        .Some(x) => x,
+        .None => return false,
+    }
+    if !writable(up) || (f.dir && !writable(path)) { return false }
+    f.owner == a.uid || over.mode & 512 == 0
+}
+
+pub fn can_drop(path: str) -> bool needs { hemorrhage.mac.Sys } {
+    let a = Admin { real: true, sudo: "", base: "", uid: hemorrhage.mac.Sys.geteuid() }
+    a.mine(path)
+}
+
+fn stage_name(a: Admin) -> str { "${a.base}/Library/HemorrhageStaging" }
+
+pub fn Admin.remove(a: Admin, path: str) -> bool needs { hemorrhage.mac.Sys, std.sys.Fs, std.sys.Process } {
+    let known: Map<str, bool> = Map.new()
+    if !a.locked(path, mut known) { return false }
+    let _ = a.run(["/usr/bin/find", "-x", path.clone(), "-delete"], 300)
+    facts(path).is_none()
+}
+
+pub fn Admin.trash(a: Admin, home: str, path: str) -> str needs { hemorrhage.mac.Sys, std.sys.Fs, std.sys.Process } {
+    let known: Map<str, bool> = Map.new()
+    if !a.locked(path, mut known) { return "its folder can be changed by others" }
+    let stage = stage_name(a)
+    let _ = a.run(["/bin/mkdir", "-m", "755", stage.clone()], 10)
+    let made = a.run(["/usr/bin/mktemp", "-d", "$stage/item.XXXXXX"], 10)
+    let box = made.out.trim().clone()
+    if made.code != 0 || !box.starts_with("$stage/item.") { return "macOS refused" }
+    let _ = a.run(["/bin/chmod", "755", box.clone()], 10)
+    let again: Map<str, bool> = Map.new()
+    let name = hemorrhage.rules.split_last(path).1
+    let held = "$box/$name"
+    if !a.locked(held, mut again) { return "the folder for moving it isn't safe" }
+    let _ = a.run(["/bin/mv", "-n", path.clone(), held.clone()], 300)
+    if facts(path).is_some() || facts(held).is_none() {
+        let _ = a.run(["/bin/rmdir", box.clone(), stage.clone()], 10)
+        return "macOS refused"
+    }
+    let _ = a.run(["/bin/chmod", "700", box.clone()], 10)
+    let _ = a.run(["/usr/bin/find", "-x", "-d", box.clone(), "(", "-type", "d", "-o", "-links", "1", ")", "-exec", "/usr/sbin/chown", "-h", "${a.uid}", "{}", "+"], 300)
+    let sent = hemorrhage.trash.send(home, a.real, held)
+    if !sent { return "it couldn't go to the Trash. it's in $box" }
+    let _ = a.run(["/bin/rmdir", box.clone()], 10)
+    let _ = a.run(["/bin/rmdir", stage.clone()], 10)
+    ""
+}

@@ -1,0 +1,389 @@
+namespace hemorrhage.apps
+
+pub struct App { path: str, file: str, name: str, id: str, exec: str, selector: str, plist: str, bytes: u64, used: i64, changed: i64, mark: str, steam: bool, cover: bool, menu: bool, token: str = "" }
+
+pub struct Copies { all: Vec<App>, unsure: str }
+
+const KEPT: str = "finder dock Safari mail systempreferences SystemSettings Spotlight notificationcenterui loginwindow Preview TextEdit Notes reminders iCal AddressBook Photos AppStore calculator Dictionary ScreenSharing ActivityMonitor Console DiskUtility KeychainAccess DigitalColorMeter grapher Terminal"
+
+pub fn is_id(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() < 2 { return false }
+    for p in parts {
+        let raw = std.bytes.of_str(p)
+        if raw.len() == 0 || raw[0] == '-' { return false }
+        for b in raw { if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-') { return false } }
+    }
+    true
+}
+
+fn starts_any(s: str, all: Vec<str>) -> bool {
+    for x in all { if s.starts_with(x) { return true } }
+    false
+}
+
+fn has_any(s: str, all: Vec<str>) -> bool {
+    for x in all { if s.contains(x) { return true } }
+    false
+}
+
+pub fn is_protected(id: str) -> bool {
+    if id.starts_with("com.apple.") {
+        let rest = id[10..id.len()].clone()
+        let exact: Vec<str> = ["Motion", "Compressor", "iMovie", "Playgrounds", "SafariTechnologyPreview"]
+        return !(exact.contains(rest) || starts_any(rest, ["dt.", "FinalCut", "logic", "garageband", "iWork.", "MainStage", "server."]))
+    }
+    let exact: Vec<str> = ["loginwindow", "dock", "systempreferences", "finder", "safari", "backgroundtaskmanagementagent", "tcc", "GlobalPreferences", ".GlobalPreferences"]
+    exact.contains(id) || starts_any(id, ["keychain", "security", "bluetooth", "wifi", "network", "notification", "accessibility", "universalaccess", "HIToolbox", "textinput", "TextInput", "keyboard", "Keyboard", "inputsource", "InputSource", "keylayout", "KeyLayout"])
+}
+
+pub fn vendor(id: str, name: str, file: str) -> str {
+    let low = hemorrhage.pick.lower(id)
+    let names = "${hemorrhage.pick.lower(name)}\n${hemorrhage.pick.lower(file)}"
+    let all: Vec<(str, str, str)> = [
+        ("ESET", "com.eset.", "eset management agent|eset remote administrator agent|eset endpoint security|eset endpoint antivirus"),
+        ("Jamf", "com.jamf.|com.jamfsoftware.", "jamf connect|jamf protect|jamf self service"),
+        ("CrowdStrike", "com.crowdstrike.", "crowdstrike|falcon"),
+        ("SentinelOne", "com.sentinelone.|com.sentinel-labs.", "sentinelone|sentinel agent"),
+        ("GlobalProtect", "com.paloaltonetworks.", "globalprotect"),
+        ("Cisco", "com.cisco.anyconnect|com.cisco.secureclient", "cisco secure client|cisco anyconnect"),
+        ("Alibaba Cloud", "com.alibaba.security.", ""),
+        ("Adobe", "com.adobe.gcclient|gocart.", "adobe genuine service"),
+        ("Avast", "com.avast.aafm|com.avast.avast|com.avast.hub", ""),
+        ("AVG", "com.avg.hub", "avgantivirus|avg antivirus"),
+        ("Malwarebytes", "com.malwarebytes.mbam", ""),
+        ("TeamViewer", "com.teamviewer.", ""),
+        ("Bitdefender", "com.bitdefender.antivirusformac|com.bitdefender.vpn", ""),
+        ("Intego", "com.intego.virusbarrier.|com.intego.virusbarrier-|com.intego.app.netbarrier", ""),
+        ("Kaspersky", "com.kaspersky.kav", ""),
+        ("Norton", "com.symantec.nfm", ""),
+        ("Trend Micro", "com.trendmicro.tmsm|com.trendmicro.icore", ""),
+    ]
+    for v in all {
+        if starts_any(low, v.1.split("|")) { return v.0.clone() }
+        if !v.2.is_empty() && has_any(names, v.2.split("|")) { return v.0.clone() }
+    }
+    ""
+}
+
+pub fn mark_of(path: str) -> str needs { std.sys.Fs } {
+    if hemorrhage.kit.stat(path) is .Some(s) { "${s.dev}:${s.inode}:${s.modified.ns}:${s.len}" } else { "" }
+}
+
+pub fn App.stamp(a: App) -> str needs { std.sys.Fs } { "${mark_of(a.path)} ${mark_of(a.plist)}" }
+
+pub fn plist_of(path: str) -> str needs { std.sys.Fs } {
+    let usual = "$path/Contents/Info.plist"
+    if hemorrhage.config.exists(usual) { return usual }
+    for e in hemorrhage.kit.list("$path/Wrapper") { if e.name.ends_with(".app") && hemorrhage.config.is_file("$path/Wrapper/${e.name}/Info.plist") { return "$path/Wrapper/${e.name}/Info.plist" } }
+    if hemorrhage.config.is_file("$path/Info.plist") { "$path/Info.plist" } else { usual }
+}
+
+fn is_steam(path: str, exec: str) -> bool needs { std.sys.Fs } {
+    if exec.is_empty() || exec.contains("/") { return false }
+    let file = "$path/Contents/MacOS/$exec"
+    if hemorrhage.kit.stat(file) is .Some(s) {
+        if s.kind != std.sys.FileKind.File || s.len > 4096 { return false }
+        let lines = hemorrhage.kit.text(file).split("\n")
+        if !lines[0].starts_with("#!") || !lines[0].trim().ends_with("sh") { return false }
+        let live: u64 = 0
+        let hit = false
+        for i in 1..lines.len() {
+            let x = lines[i].trim()
+            if x.is_empty() || x.starts_with("#") { continue }
+            live += 1
+            hit = has_any(x, ["steam://run/", "steam://rungameid/", "steam://launch/"])
+        }
+        return live == 1 && hit
+    }
+    false
+}
+
+fn tidy(s: str) -> str {
+    let out = s.replace("|", "-").replace("\t", " ").replace("\n", " ").replace("\u{200e}", "").replace("\u{200f}", "").trim().clone()
+    if out.ends_with(".app") { out[0..out.len() - 4].clone() } else { out }
+}
+
+fn has_digit(s: str) -> bool {
+    for b in std.bytes.of_str(s) { if b >= '0' && b <= '9' { return true } }
+    false
+}
+
+fn shown_name(path: str, file: str, info: u64) -> str needs { hemorrhage.plist.Objects } {
+    let bundle = hemorrhage.plist.call1(hemorrhage.plist.class("NSBundle"), "bundleWithPath:", hemorrhage.plist.ns(path))
+    let local = hemorrhage.plist.call(bundle, "localizedInfoDictionary")
+    let name = ""
+    for d in [local, info] { for k in ["CFBundleDisplayName", "CFBundleName"] { if name.is_empty() { name = tidy(hemorrhage.plist.text(hemorrhage.plist.get(d, k))) } } }
+    if name.is_empty() || name.contains("/") { return file.clone() }
+    if file.starts_with(name) && file.len() > name.len() && has_digit(file[name.len()..file.len()]) { return file.clone() }
+    name
+}
+
+fn read(path: str, facts: bool) -> App needs { hemorrhage.plist.Objects, std.sys.Fs } {
+    let full = hemorrhage.rules.split_last(path).1
+    let file = full[0..full.len() - 4].clone()
+    let plist = plist_of(path)
+    let d = hemorrhage.plist.load(plist)
+    let id = hemorrhage.plist.text(hemorrhage.plist.get(d, "CFBundleIdentifier")).replace("\t", "").replace("\n", "").replace("|", "-")
+    let exec = hemorrhage.plist.text(hemorrhage.plist.get(d, "CFBundleExecutable"))
+    let java = hemorrhage.plist.get(hemorrhage.plist.get(d, "JVMOptions"), "Properties")
+    let only = hemorrhage.plist.get(d, "LSBackgroundOnly")
+    let word = hemorrhage.pick.lower(hemorrhage.plist.text(only))
+    let a = App { path: path.clone(), name: file.clone(), file, id: move id, exec: move exec, selector: hemorrhage.plist.text(hemorrhage.plist.get(java, "idea.paths.selector")), plist, bytes: 0, used: 0, changed: 0, mark: "", steam: false, cover: path.contains("/io.playcover.PlayCover/Applications/"), menu: hemorrhage.plist.whole(only) == 1 || word == "1" || word == "yes" || word == "true" }
+    if !facts { return a }
+    a.name = shown_name(path, a.file, d)
+    a.steam = is_steam(path, a.exec)
+    if hemorrhage.kit.stat(path) is .Some(s) { a.changed = s.modified.ns / 1000000000 }
+    a.mark = a.stamp()
+    let item = hemorrhage.plist.call1(hemorrhage.plist.call(hemorrhage.plist.class("NSMetadataItem"), "alloc"), "initWithURL:", hemorrhage.plist.call1(hemorrhage.plist.class("NSURL"), "fileURLWithPath:", hemorrhage.plist.ns(path)))
+    let size = hemorrhage.plist.whole(hemorrhage.plist.call1(item, "valueForAttribute:", hemorrhage.plist.ns("kMDItemPhysicalSize")))
+    a.bytes = std.num.max(size, 0).to_u64()
+    let when = hemorrhage.plist.call1(item, "valueForAttribute:", hemorrhage.plist.ns("kMDItemLastUsedDate"))
+    if hemorrhage.plist.is(when, "NSDate") { a.used = hemorrhage.plist.number(when, "timeIntervalSince1970").to_i64() }
+    if a.used < 978307200 { a.used = a.changed }
+    a
+}
+
+fn leads(path: str) -> bool needs { std.sys.Fs } { hemorrhage.config.is_folder(real(path)) }
+
+fn is_app_name(name: str) -> bool { name.len() > 4 && hemorrhage.pick.lower(name).ends_with(".app") && !name.contains("|") && !name.contains("\n") }
+
+fn walk(dir: str, deep: u64, mut out: Vec<str>, mut unsure: str) needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => {
+            if unsure.is_empty() { unsure = dir.clone() }
+            return
+        }
+    }
+    for e in all {
+        let path = "$dir/${e.name}"
+        if is_app_name(e.name) {
+            if !e.name.contains("Being Saved By") && leads(path) { out.push(path) }
+        } else if e.kind == std.sys.FileKind.Dir && !e.name.starts_with(".") && deep > 1 {
+            walk(path, deep - 1, mut out, mut unsure)
+        }
+    }
+}
+
+fn walk_all(dir: str, deep: u64, mut out: Vec<str>, mut unsure: str) needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => {
+            if unsure.is_empty() { unsure = dir.clone() }
+            return
+        }
+    }
+    for e in all {
+        let path = "$dir/${e.name}"
+        if hemorrhage.pick.lower(e.name).ends_with(".app") {
+            if e.name.contains("\n") || e.name.contains("|") || !hemorrhage.config.there(path) {
+                if unsure.is_empty() { unsure = path.clone() }
+            } else if leads(path) {
+                out.push(path.clone())
+            }
+        }
+        if e.kind == std.sys.FileKind.Dir && deep > 1 { walk_all(path, deep - 1, mut out, mut unsure) }
+    }
+}
+
+fn look_in(dir: str, mut out: Vec<str>, mut unsure: str) needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(dir) catch { std.sys.IoError { kind, .. } => {
+        if kind.message() != std.sys.IoKind.NotFound.message() && unsure.is_empty() { unsure = dir.clone() }
+        return
+    } }
+    if st.kind == std.sys.FileKind.Dir || hemorrhage.config.is_folder(real(dir)) {
+        walk_all(real(dir), 3, mut out, mut unsure)
+    } else if unsure.is_empty() {
+        unsure = dir.clone()
+    }
+}
+
+pub fn is_link(path: str) -> bool needs { std.sys.Fs } { if hemorrhage.kit.stat(path) is .Some(s) { s.kind == std.sys.FileKind.Symlink } else { false } }
+
+pub fn real(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => path.clone() } }
+
+fn volumes() -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in hemorrhage.kit.list("/Volumes") { if e.kind == std.sys.FileKind.Dir && !e.name.starts_with(".") && !e.name.starts_with("com.apple.TimeMachine") { out.push("/Volumes/${e.name}") } }
+    out
+}
+
+fn has_system(volume: str) -> bool needs { std.sys.Fs } { hemorrhage.config.exists("$volume/System/Library/CoreServices/SystemVersion.plist") || hemorrhage.config.exists("$volume/private/var/db/dslocal") }
+
+fn listed_roots(home: str, whole: bool) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if whole {
+        out.push("/Applications")
+        out.push("/Library/Input Methods")
+        for v in volumes() { if hemorrhage.config.is_folder("$v/Applications") && !has_system(v) { out.push("$v/Applications") } }
+    }
+    for x in ["Applications", "Library/Input Methods", "Library/Containers/io.playcover.PlayCover/Applications"] { if hemorrhage.config.is_folder("$home/$x") { out.push("$home/$x") } }
+    out
+}
+
+fn from_receipts(mut unsure: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let got = hemorrhage.tool.run(["/usr/sbin/pkgutil", "--pkgs"], "/", 3)
+    let ids: Vec<str> = []
+    for x in got.out.split("\n") { if !x.is_empty() && !x.starts_with("com.apple.") { ids.push(x.clone()) } }
+    if got.code != 0 { unsure = "installer receipts" }
+    let found = std.tasks.for_n_bounded(ids.len(), 8) { i =>
+        let place = hemorrhage.tool.run(["/usr/sbin/pkgutil", "--pkg-info", ids[i].clone()], "/", 3)
+        let files = hemorrhage.tool.run(["/usr/sbin/pkgutil", "--only-dirs", "--files", ids[i].clone()], "/", 8)
+        let base = "/"
+        for l in place.out.split("\n") { if l.starts_with("location: ") { base = "/${l[10..l.len()]}/" } }
+        let mine: Vec<str> = [if files.code == 0 { "" } else { "?" }]
+        for l in files.out.split("\n") {
+            let at = l.find(".app") ?? l.len()
+            if at < l.len() && (at + 4 == l.len() || l.byte(at + 4) == '/') { mine.push("$base${l[0..at + 4]}".replace("///", "/").replace("//", "/")) }
+        }
+        mine
+    }
+    let out: std.Set<str> = std.Set.new()
+    for f in found {
+        if f[0] == "?" && unsure.is_empty() { unsure = "installer receipts" }
+        for i in 1..f.len() { if (f[i].starts_with("/usr/local/") || f[i].starts_with("/opt/")) && hemorrhage.config.is_folder(f[i]) { let _ = out.insert(f[i].clone()) } }
+    }
+    let all: Vec<str> = []
+    out.for_each { x => all.push(x.clone()) }
+    all.sort()
+    all
+}
+
+fn rank(home: str, path: str) -> u64 {
+    let up = hemorrhage.rules.split_last(path).0
+    if up == "/Applications" { 0 } else if up == "$home/Applications" { 1 } else if path.starts_with("/Volumes/") { 3 } else { 2 }
+}
+
+fn read_all(paths: Vec<str>, facts: bool, threads: u64) -> Vec<App> needs { hemorrhage.plist.Objects, std.sys.Fs, std.tasks.Tasks } {
+    std.tasks.for_n_bounded(paths.len(), threads) { i =>
+        let pool = hemorrhage.plist.Objects.push()
+        let a = read(paths[i], facts)
+        hemorrhage.plist.Objects.pop(pool)
+        a
+    }
+}
+
+pub fn find(c: hemorrhage.kit.Ctx) -> Vec<App> needs { hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let roots = listed_roots(c.home, c.real)
+    let paths: Vec<str> = []
+    let ignore = ""
+    for r in roots {
+        let some: Vec<str> = []
+        walk(r, 3, mut some, mut ignore)
+        for p in some {
+            if is_link(p) {
+                let to = real(p)
+                if starts_any(to, ["/System/", "/usr/bin/", "/usr/lib/", "/bin/", "/sbin/", "/private/etc/"]) || roots.contains(hemorrhage.rules.split_last(to).0) { continue }
+            }
+            paths.push(p.clone())
+        }
+    }
+    if c.real { for p in from_receipts(mut ignore) { if !paths.contains(p) { paths.push(p.clone()) } } }
+    let best: Map<str, u64> = Map.new()
+    let out: Vec<App> = []
+    for a in read_all(paths, true, c.threads) {
+        if is_protected(a.id) || (a.menu && !roots.contains(hemorrhage.rules.split_last(a.path).0)) { continue }
+        let bare = if a.file.starts_with(".") { a.file[1..a.file.len()].clone() } else { a.file.clone() }
+        let key = "${a.id}\n$bare"
+        let at = best.get(key) ?? out.len()
+        if a.id.is_empty() || at == out.len() {
+            if !a.id.is_empty() { best.insert(key, out.len()) }
+            out.push(a.clone())
+        } else if rank(c.home, a.path) < rank(c.home, out[at].path) || (out[at].file.starts_with(".") && !a.file.starts_with(".")) {
+            out[at] = a.clone()
+        }
+    }
+    out
+}
+
+pub fn copies(c: hemorrhage.kit.Ctx) -> Copies needs { hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.tasks.Tasks } { copies_in(c.home, c.real, c.threads) }
+
+pub fn has_unread(all: Copies) -> bool needs { hemorrhage.plist.Objects } {
+    let pool = hemorrhage.plist.Objects.push()
+    defer hemorrhage.plist.Objects.pop(pool)
+    for a in all.all { if a.id.is_empty() || hemorrhage.plist.load(a.plist) == 0 { return true } }
+    false
+}
+
+pub fn copies_in(home: str, real: bool, threads: u64) -> Copies needs { hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let roots: Vec<str> = []
+    for x in ["Applications", "Library/Input Methods", "Library/Containers/io.playcover.PlayCover/Applications", "Library/Application Support/Setapp/Applications"] { roots.push("$home/$x") }
+    let unsure = ""
+    let paths: Vec<str> = []
+    if real {
+        for r in ["/Applications", "/Library/Input Methods", "/System/Applications", "/opt/homebrew/Caskroom", "/usr/local/Caskroom"] { roots.push(r.clone()) }
+        for r in ["/Applications/Setapp", "/Applications/Utilities"] { if is_link(r) { roots.push(r.clone()) } }
+        for v in volumes() {
+            roots.push("$v/Applications")
+            walk_all(v, 1, mut paths, mut unsure)
+        }
+        for p in from_receipts(mut unsure) { paths.push(p.clone()) }
+    }
+    for r in roots { look_in(r, mut paths, mut unsure) }
+    Copies { all: read_all(paths, false, threads), unsure }
+}
+
+pub fn base_name(file: str) -> str {
+    for w in ["Nightly", "Beta", "Alpha", "Dev", "Canary", "Preview", "Insider", "Edge", "Stable", "Release", "RC", "LTS", "Developer Edition", "Technology Preview"] { if file.ends_with(" $w") && file.len() > w.len() + 1 { return file[0..file.len() - w.len() - 1].clone() } }
+    file.clone()
+}
+
+fn family(file: str) -> str {
+    let out = base_name(file)
+    let at = out.rfind(" ") ?? 0
+    if at > 0 {
+        let tail = out[at + 1..out.len()].clone()
+        if (std.num.parse_f64(tail) ?? -1.0) >= 0.0 { out = out[0..at].clone() }
+    }
+    hemorrhage.pick.lower(out)
+}
+
+pub fn shares(a: App, b: App) -> bool {
+    let x = hemorrhage.pick.lower(a.id)
+    let y = hemorrhage.pick.lower(b.id)
+    if !x.is_empty() && !y.is_empty() && (x == y || x.starts_with("$y.") || y.starts_with("$x.")) { return true }
+    if x.starts_with("com.jetbrains.") && y.starts_with("com.jetbrains.") && (a.selector == b.selector || b.selector.is_empty()) { return true }
+    let f = family(a.file)
+    f.len() >= 2 && f == family(b.file)
+}
+
+pub fn twin(a: App, all: Copies, gone: Vec<str>) -> str needs { std.sys.Fs } {
+    let here = real(a.path)
+    for b in all.all {
+        if !shares(a, b) || real(b.path) == here || gone.contains(b.path) { continue }
+        return b.path.clone()
+    }
+    ""
+}
+
+fn is_token(s: str) -> bool {
+    let raw = std.bytes.of_str(s)
+    if raw.len() == 0 { return false }
+    for b in raw { if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '@' || b == '.' || b == '_' || b == '+' || b == '-') { return false } }
+    raw[0] >= '0' && raw[0] != '_'
+}
+
+pub fn casks(roots: Vec<str>) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for r in roots {
+        for t in hemorrhage.kit.list(r) {
+            if !is_token(t.name) || !hemorrhage.config.is_folder("$r/${t.name}") { continue }
+            let found: Vec<str> = []
+            let ignore = ""
+            walk("$r/${t.name}", 3, mut found, mut ignore)
+            for f in found { out.push((t.name.clone(), f.clone())) }
+        }
+    }
+    out
+}
+
+pub fn cask_of(path: str, all: Vec<(str, str)>, brew: str) -> (str, bool) needs { std.sys.Fs, std.sys.Process } {
+    let here = real(path)
+    let name = hemorrhage.rules.split_last(path).1
+    for c in all { if real(c.1) == here { return (c.0.clone(), true) } }
+    let tokens: Vec<str> = []
+    for c in all { if hemorrhage.rules.split_last(c.1).1 == name && !tokens.contains(c.0) { tokens.push(c.0.clone()) } }
+    if tokens.len() != 1 || brew.is_empty() { return ("", tokens.len() == 0) }
+    let got = hemorrhage.tool.run([brew.clone(), "info", "--cask", tokens[0].clone()], "/", 20)
+    if got.code != 0 { return ("", false) }
+    if got.out.contains(path) || (path.starts_with("/Applications/") && got.out.contains(name)) { (tokens[0].clone(), true) } else { ("", true) }
+}

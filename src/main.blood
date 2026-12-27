@@ -1,0 +1,1032 @@
+namespace hemorrhage
+
+pub const VERSION: str = "0.1.0"
+
+pub const HELP: str = r#"hemorrhage: see what your Mac can lose
+
+  hemorrhage                  menu
+  hemorrhage clean            free up caches and logs
+  hemorrhage uninstall        remove apps and what they leave
+  hemorrhage analyze          see what fills your disk
+  hemorrhage status           see how your Mac is doing
+  hemorrhage purge            remove project leftovers
+  hemorrhage installer        remove installer files
+
+  hemorrhage history          see what was removed
+  hemorrhage completion       complete commands with tab
+  hemorrhage update           rebuild from the newest source
+  hemorrhage remove           remove hemorrhage itself
+
+  --dry-run, -n               go through everything, delete nothing
+  --json                      print JSON: clean, purge, analyze, status, history
+  --still                     no animation (also HEMORRHAGE_STILL=1)
+  --version, --help
+
+  uninstall NAME              skip the list
+  uninstall --list            print the apps
+  uninstall --permanent       delete, don't use the Trash
+  uninstall --with-data       also take data matched by name
+  uninstall --keep-data       take no data, only caches and logs
+  analyze FOLDER              look at one folder
+  purge FOLDER                look in these folders only
+  purge --paths               choose which folders purge looks in
+  purge --include-empty       show empty folders too
+  purge --yes                 without a terminal, delete what is older than 7 days
+  status --watch              print a reading every second
+  status --interval 5s        time between readings
+  history --limit N           how many to show, up to 200
+  update --force              rebuild even if nothing changed
+  --all                       clean: also show what filled up again since you cleaned
+                              plain list: show every place
+  --threads N                 scan with N threads (default 8, or one per core)
+
+the menu, clean and uninstall ask for your password once, before anything else. space skips that.
+without a terminal, hemorrhage prints a plain list. only purge --yes deletes then.
+"#
+
+@derive(Copy, Eq)
+pub enum Door { Unasked, Open, Shut, Refused }
+
+@derive(Copy, Eq)
+pub enum Job { Menu, Clean, Purge, Installer, History, Completion, Update, Remove, Status, Analyze, Uninstall }
+
+pub struct Options { job: Job = Job.Menu, door: Door = Door.Unasked, dry: bool = false, still: bool = false, all: bool = false, json: bool = false, empty: bool = false, yes: bool = false, force: bool = false, limit: u64 = 20, forever: bool = false, data: u64 = 0, list: bool = false, paths: bool = false, shell: str = "", watch: bool = false, gap_ns: u64 = 1000000000, alerts: bool = true, threshold: f64 = 100.0, window_ns: u64 = 300000000000, threads: u64 = 0, roots: Vec<str> = [] }
+
+pub enum Ask { Go { options: Options }, Help, Version, Wrong { why: str } }
+
+@derive(std.Json)
+pub struct JsonItem { path: str, what: str, bytes: u64, shared_bytes: u64, files: u64, changed: i64, paths: Vec<str>, command: str }
+
+@derive(std.Json)
+pub struct JsonReport { version: str, total_bytes: u64, entries: u64, folders: u64, errors: u64, took_ms: u64, items: Vec<JsonItem> }
+
+fn job_of(word: str) -> Option<Job> {
+    let all: Vec<(str, Job)> = [("clean", .Clean), ("purge", .Purge), ("installer", .Installer), ("history", .History), ("completion", .Completion), ("update", .Update), ("remove", .Remove), ("status", .Status), ("analyze", .Analyze), ("analyse", .Analyze), ("uninstall", .Uninstall)]
+    for a in all { if a.0 == word { return .Some(a.1) } }
+    .None
+}
+
+fn value_of(args: Vec<str>, mut i: u64, name: str) -> str {
+    let a = args[i].clone()
+    if a.starts_with("$name=") { return a[name.len() + 1..a.len()].clone() }
+    if a != name { return a }
+    i += 1
+    if i < args.len() { args[i].clone() } else { "" }
+}
+
+fn is_dry(j: Job) -> bool { j != Job.History && j != Job.Update && j != Job.Status && j != Job.Analyze }
+fn is_json(j: Job) -> bool { j == Job.Menu || j == Job.Clean || j == Job.Purge || j == Job.History || j == Job.Status || j == Job.Analyze }
+
+pub fn parse_args(args: Vec<str>) -> Ask {
+    let o = Options {}
+    let i: u64 = 0
+    if args.len() > 0 {
+        if args[0] == "help" { return .Help }
+        if args[0] == "version" { return .Version }
+        if job_of(args[0]) is .Some(j) {
+            o.job = j
+            i = 1
+        }
+    }
+    let rest = false
+    while i < args.len() {
+        let a = args[i].clone()
+        if rest {
+            o.roots.push(a)
+            i += 1
+            continue
+        }
+        if o.job == Job.Uninstall && (a == "--" || a == "--permanent" || a == "--with-data" || a == "--keep-data" || a == "--list" || a == "--json") {
+            if a == "--" { rest = true }
+            if a == "--permanent" { o.forever = true }
+            if a == "--with-data" { o.data = 1 }
+            if a == "--keep-data" { o.data = 2 }
+            if a == "--list" { o.list = true }
+            if a == "--json" { o.json = true }
+            i += 1
+            continue
+        }
+        if a == "--help" || a == "-h" { return .Help }
+        if a == "--version" || a == "-V" { return .Version }
+        if (a == "--dry-run" || a == "-n") && is_dry(o.job) {
+            o.dry = true
+        } else if a == "--still" {
+            o.still = true
+        } else if a == "--all" {
+            o.all = true
+        } else if a == "--json" && is_json(o.job) {
+            o.json = true
+        } else if a == "--include-empty" && o.job == Job.Purge {
+            o.empty = true
+        } else if a == "--paths" && o.job == Job.Purge {
+            o.paths = true
+        } else if a == "--yes" && o.job == Job.Purge {
+            o.yes = true
+        } else if (a == "--force" || a == "-f") && o.job == Job.Update {
+            o.force = true
+        } else if a == "--limit" && o.job == Job.History {
+            i += 1
+            let n = if i < args.len() { std.num.parse_u64(args[i]) ?? 0 } else { 0 }
+            if n == 0 || n > 200 { return .Wrong { why: "--limit needs a number from 1 to 200" } }
+            o.limit = n
+        } else if o.job == Job.Status && a == "--watch" {
+            o.watch = true
+        } else if o.job == Job.Status && a.starts_with("--proc-cpu-alerts") {
+            let v = value_of(args, mut i, "--proc-cpu-alerts=true")
+            o.alerts = !a.ends_with("=false")
+            if a != "--proc-cpu-alerts" && a != "--proc-cpu-alerts=true" && a != "--proc-cpu-alerts=false" { return .Wrong { why: "--proc-cpu-alerts is true or false, not $v" } }
+        } else if o.job == Job.Status && (a == "--interval" || a.starts_with("--interval=")) {
+            o.gap_ns = hemorrhage.status.duration(value_of(args, mut i, "--interval"))
+            if o.gap_ns == 0 { return .Wrong { why: "--interval needs a time like 1s or 500ms" } }
+        } else if o.job == Job.Status && (a == "--proc-cpu-window" || a.starts_with("--proc-cpu-window=")) {
+            o.window_ns = hemorrhage.status.duration(value_of(args, mut i, "--proc-cpu-window"))
+            if o.window_ns == 0 { return .Wrong { why: "--proc-cpu-window needs a time like 5m" } }
+        } else if o.job == Job.Status && (a == "--proc-cpu-threshold" || a.starts_with("--proc-cpu-threshold=")) {
+            o.threshold = std.num.parse_f64(value_of(args, mut i, "--proc-cpu-threshold")) ?? -1.0
+            if o.threshold < 0.0 { return .Wrong { why: "--proc-cpu-threshold needs a number, 0 or more" } }
+        } else if o.job == Job.Completion && (a == "zsh" || a == "bash" || a == "fish") {
+            o.shell = a
+        } else if a == "--threads" {
+            i += 1
+            let n = if i < args.len() { std.num.parse_u64(args[i]) ?? 0 } else { 0 }
+            if n == 0 || n > 64 { return .Wrong { why: "--threads needs a number from 1 to 64" } }
+            o.threads = n
+        } else if a.starts_with("-") {
+            return .Wrong { why: "unknown option $a" }
+        } else {
+            if i == 0 && !a.contains("/") && a != "." && a != "~" { return .Wrong { why: "there's no command called $a" } }
+            if o.job != Job.Menu && o.job != Job.Purge && o.job != Job.Analyze && o.job != Job.Uninstall { return .Wrong { why: "didn't expect $a here" } }
+            o.roots.push(a)
+        }
+        i += 1
+    }
+    .Go { options: o }
+}
+
+fn say(s: str) needs { std.sys.Stdio } { hemorrhage.kit.say(s) }
+
+fn as_json(r: hemorrhage.scan.Report) -> str {
+    let out = JsonReport { version: VERSION, total_bytes: 0, entries: r.files, folders: r.dirs, errors: r.errors, took_ms: r.took_ms, items: [] }
+    for it in r.items {
+        out.total_bytes += it.bytes
+        let paths: Vec<str> = []
+        for k in it.picks { paths.push("${it.path}/${if k.ends_with("/") { k[0..k.len() - 1].clone() } else { k.clone() }}") }
+        out.items.push(JsonItem { path: it.shown(), what: it.what.clone(), bytes: it.bytes, shared_bytes: it.kept, files: it.files, changed: it.last(), paths: move paths, command: it.command() })
+    }
+    std.json.encode(out)
+}
+
+fn summary(l: hemorrhage.screen.Look, heading: str, lines: Vec<str>) needs { std.sys.Stdio } { hemorrhage.kit.summary(l, heading, lines) }
+
+fn context(l: hemorrhage.screen.Look, home: str, threads: u64) -> hemorrhage.kit.Ctx needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    hemorrhage.kit.Ctx { home: home.clone(), look: l, real: hemorrhage.tools.is_real_home(home), threads, now: std.sys.Clock.wall().ns / 1000000000 }
+}
+
+fn limits(o: Options) -> hemorrhage.vitals.Limits { hemorrhage.vitals.Limits { alerts: o.alerts, threshold: o.threshold, window_ns: o.window_ns } }
+
+fn wish(o: Options) -> hemorrhage.uninstall.Wish {
+    hemorrhage.uninstall.Wish { words: o.roots.clone(), dry: o.dry, forever: o.forever, data: if o.data == 1 { .All } else if o.data == 2 { .None } else { .Own }, list: o.list || o.json, json: o.json }
+}
+
+fn proxy_set() -> str needs { std.sys.Env } {
+    for k in ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"] {
+        let v = std.sys.Env.var(k) ?? ""
+        if !v.is_empty() { return v }
+    }
+    ""
+}
+
+fn other(o: Options, job: Job, c: hemorrhage.kit.Ctx, mut t: hemorrhage.term.Term, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> hemorrhage.kit.Ending needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    match job {
+        .Installer => return hemorrhage.installer.perform(c, o.dry, mut t),
+        .Completion => return hemorrhage.completion.perform(c, o.dry, mut t),
+        .Remove => return hemorrhage.remove.perform(c, o.dry, mut t),
+        .Status => {
+            hemorrhage.status.dashboard(c, limits(o), proxy_set(), stage)
+            return .Left { note: "" }
+        }
+        .Uninstall => return hemorrhage.uninstall.perform(c, wish(o), mut t, stage),
+        .Analyze => {
+            let start = ""
+            if o.roots.len() > 0 {
+                start = std.sys.Fs.resolve(o.roots[0]) catch { std.sys.IoError { .. } => "" }
+                if hemorrhage.mac.ident_at(start).is_none() {
+                    t.close()
+                    hemorrhage.kit.complain("${o.roots[0]} isn't a folder it can open.")
+                    return .Done { code: 1 }
+                }
+            }
+            return hemorrhage.analyze.explore(c, start, mut t, stage)
+        }
+        .Update => {
+            t.close()
+            return .Done { code: hemorrhage.update.run(c, o.force) }
+        }
+        _ => {
+            t.close()
+            hemorrhage.history.show(c, o.limit, false)
+        }
+    }
+    .Done { code: 0 }
+}
+
+fn plain(o: Options, c: hemorrhage.kit.Ctx, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> u8 needs { std.tasks.Tasks, hemorrhage.metal.Metal, hemorrhage.board.Board, hemorrhage.plist.Objects, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    match o.job {
+        .Installer => return hemorrhage.installer.print(c),
+        .History => {
+            hemorrhage.history.show(c, o.limit, o.json)
+            return 0
+        }
+        .Update => return hemorrhage.update.run(c, o.force),
+        .Uninstall => return hemorrhage.uninstall.print(c, wish(o), stage),
+        .Analyze => return hemorrhage.analyze.print(c, o.roots, o.json, stage),
+        .Status => return if o.watch { hemorrhage.status.watch(c, limits(o), proxy_set(), o.gap_ns) } else { hemorrhage.status.print(c, limits(o), proxy_set()) },
+        _ => (),
+    }
+    if o.dry {
+        let t = hemorrhage.term.none()
+        if (if o.job == Job.Remove { hemorrhage.remove.perform(c, true, mut t) } else { hemorrhage.completion.perform(c, true, mut t) }) is .Done { code } { return code }
+        return 1
+    }
+    hemorrhage.kit.complain("this needs a terminal, so you can confirm. nothing was changed.")
+    1
+}
+
+fn reason(o: Options, job: Job) -> str {
+    match job {
+        .Clean => "macOS keeps its own caches and logs. ${if o.dry { "showing" } else { "removing" }} old ones needs your password.",
+        .Uninstall => "some apps can only be removed with your password.",
+        _ => "old macOS files and some apps can only be removed with your password.",
+    }
+}
+
+fn session(o: Options, l: hemorrhage.screen.Look, home: str, roots: Vec<str>, threads: u64, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> u8 needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let t = hemorrhage.term.open(l.color, l.moving)
+    let a = hemorrhage.admin.of(home, hemorrhage.tools.is_real_home(home))
+    let own = o.clone()
+    let early = o.job == Job.Menu || (o.job == Job.Clean && (o.dry || can_delete_here(home))) || (o.job == Job.Uninstall && !o.dry && !o.list)
+    if early {
+        match a.ask(l, mut t, if o.job == Job.Menu { "hemorrhage" } else if o.job == Job.Clean { "clean" } else { "uninstall" }, reason(o, o.job), true) {
+            .Yes => own.door = .Open,
+            .Skip => own.door = if a.refused { .Refused } else { .Shut },
+            .Cancel => {
+                t.close()
+                if o.job != Job.Menu { say("\n  nothing was ${if o.job == Job.Clean { "deleted" } else { "removed" }}.\n\n") }
+                return 0
+            }
+        }
+    }
+    let awake = if own.door == Door.Open { a.stay_awake() } else { hemorrhage.admin.nobody() }
+    let code = rounds(own, l, home, roots, threads, mut t, stage)
+    hemorrhage.admin.sleep(move awake)
+    a.end()
+    code
+}
+
+fn rounds(o: Options, l: hemorrhage.screen.Look, home: str, roots: Vec<str>, threads: u64, mut t: hemorrhage.term.Term, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> u8 needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let job = o.job
+    let code: u8 = 0
+    loop {
+        let picked = job == Job.Menu
+        let ending: hemorrhage.kit.Ending = .Done { code: 0 }
+        if picked {
+            match hemorrhage.menu.run(l, mut t, stage) {
+                .Clean => job = .Clean,
+                .Purge => job = .Purge,
+                .Uninstall => job = .Uninstall,
+                .Analyze => job = .Analyze,
+                .Status => job = .Status,
+                .Installer => job = .Installer,
+                .More => {
+                    t.close()
+                    say("\n$HELP\n")
+                }
+                .Version => {
+                    t.close()
+                    say("\n  hemorrhage $VERSION\n\n")
+                }
+                .Quit => {
+                    t.close()
+                    return code
+                }
+            }
+        }
+        if job == Job.Clean || job == Job.Purge {
+            ending = perform(o, job, l, home, if picked && job == Job.Clean { [] } else { roots.clone() }, threads, mut t, stage)
+        } else if job != Job.Menu {
+            ending = other(o, job, context(l, home, threads), mut t, stage)
+        }
+        job = .Menu
+        match ending {
+            .Left { note } => {
+                if !picked {
+                    t.close()
+                    if !note.is_empty() { say("\n  $note\n\n") }
+                    return 0
+                }
+            }
+            .Done { code: got } => {
+                code = got
+                if !t.pause("  ${l.gray("enter menu  q quit")}") { return code }
+                t.reopen()
+            }
+        }
+    }
+}
+
+pub struct Found { report: hemorrhage.scan.Report, list: Vec<str>, git: str, unsure: u64, now: i64, things: Vec<hemorrhage.system.Thing> = [], shut: Vec<str> = [], back: u64 = 0, back_bytes: u64 = 0, maybe: u64 = 0 }
+
+fn no_places() -> (Vec<hemorrhage.scan.Item>, Vec<str>, u64) { ([], [], 0) }
+
+fn clean_places(home: str, list: Vec<str>, now: i64) -> (Vec<hemorrhage.scan.Item>, Vec<str>, u64) needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let p = hemorrhage.clean.begin(home, list, now)
+    p.fill(hemorrhage.tools.is_real_home(home))
+    let out = p.items()
+    for t in hemorrhage.tools.find(home, p) { out.push(t.clone()) }
+    (out, p.shut.clone(), p.unsure.len())
+}
+
+fn settle(home: str, list: Vec<str>, git: str, now: i64, move items: Vec<hemorrhage.scan.Item>) -> Vec<hemorrhage.scan.Item> needs { hemorrhage.mac.Sys, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let out = hemorrhage.clean.merge(home, hemorrhage.shield.names(), list, git, move items)
+    keep_after_unread(mut out)
+    for i in 0..out.len() {
+        if out[i].flags & hemorrhage.scan.PART != 0 {
+            out[i].whole = out[i].bytes + out[i].kept
+            out[i].bytes = 0
+            out[i].kept = 0
+        }
+    }
+    out
+}
+
+fn keep_after_unread(mut items: Vec<hemorrhage.scan.Item>) {
+    let order: Vec<str> = ["Sandboxed app caches", "Group Containers logs/caches", "Handoff clipboard cache"]
+    let first = order.len()
+    for it in items { for n in 0..2 { if it.what == order[n] && it.flags & hemorrhage.scan.UNREAD != 0 { first = std.num.min(first, n) } } }
+    for i in 0..items.len() { for n in first..order.len() { if items[i].what == order[n] && items[i].why.is_empty() { items[i].why = "${hemorrhage.guard.UNKNOWN}: some of it can't be read" } } }
+    let shut = hemorrhage.clean.stops_projects(items)
+    for i in 0..items.len() { if shut && items[i].group == hemorrhage.clean.PROJECT && items[i].why.is_empty() { items[i].why = "${hemorrhage.guard.UNKNOWN}: some of it can't be read" } }
+}
+
+fn find(o: Options, job: Job, home: str, given: Vec<str>, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> Found needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.Malformed } {
+    let now = std.sys.Clock.wall().ns / 1000000000
+    let list = match hemorrhage.guard.keep_list(home) {
+        .Some(k) => k,
+        .None => fail std.Malformed { at: 0 },
+    }
+    let roots: Vec<str> = given.clone()
+    let limits: Vec<Vec<str>> = []
+    if job == Job.Clean {
+        roots = hemorrhage.config.clean_roots(home, mut limits)
+        if given.len() > 0 { limits.push(given.clone()) }
+    } else if roots.len() == 0 {
+        roots = match hemorrhage.config.purge_roots(home) {
+            .Some(r) => r,
+            .None => fail std.Malformed { at: 0 },
+        }
+    }
+    let _ = stage.with { mut st => st.clock(true) }
+    let ((places, shut, maybe), halted) = if job == Job.Clean { hemorrhage.screen.during(show, "scanning", "checking what is in use", stage) { clean_places(home, list, now) } } else { (no_places(), false) }
+    if halted { return Found { report: hemorrhage.scan.nothing(), list: move list, git: "", unsure: 0, now } }
+    let real: Vec<str> = []
+    for r in roots { if hemorrhage.config.is_folder(r) { real.push(r.clone()) } }
+    let report = hemorrhage.scan.run(home, real, job == Job.Clean, move places, threads, show, stage)
+    let f = Found { report: move report, list: move list, git: "", unsure: 0, now, shut: move shut, maybe }
+    if f.report.stopped { return f }
+    f.git = hemorrhage.guard.git_program()
+    let halt = hemorrhage.clean.stops_projects(f.report.items)
+    if limits.len() > 0 || halt {
+        let near: Vec<hemorrhage.scan.Item> = []
+        for it in f.report.items { if it.group != hemorrhage.clean.PROJECT || !halt && hemorrhage.config.is_inside(limits, it.shown()) { near.push(it.clone()) } }
+        f.report.items = move near
+    }
+    if job == Job.Clean { f.report.items = settle(home, f.list, f.git, now, std.mem.take(mut f.report.items)) }
+    let (seen, quit) = hemorrhage.screen.during(show, "scanning", "checking what is safe to remove", stage) {
+        let own = f.report.items.clone()
+        hemorrhage.guard.review(home, mut own, f.list, f.git)
+        own
+    }
+    f.report.items = move seen
+    f.report.stopped = quit
+    if quit { return f }
+    if job != Job.Clean { f.unsure += f.report.lost }
+    let known: Map<str, (bool, bool)> = Map.new()
+    let kept: Vec<hemorrhage.scan.Item> = []
+    for it in std.mem.take(mut f.report.items) {
+        if it.why.starts_with(hemorrhage.guard.UNKNOWN) { f.unsure += 1 }
+        if !it.why.is_empty() { continue }
+        let one = it.clone()
+        if one.kind == hemorrhage.rules.Kind.Project { one.group = hemorrhage.guard.owner(home, one.path, mut known) }
+        kept.push(move one)
+    }
+    f.report.items = move kept
+    if job == Job.Clean { settle_back(o, home, mut f) }
+    f.report.sort()
+    f
+}
+
+fn settle_back(o: Options, home: str, mut f: Found) needs { std.sys.Fs } {
+    let before = hemorrhage.rest.load(home, f.now)
+    let kept: Vec<hemorrhage.scan.Item> = []
+    f.back = 0
+    f.back_bytes = 0
+    for it in std.mem.take(mut f.report.items) {
+        let part = it.flags & hemorrhage.scan.PART != 0
+        if it.bytes + it.kept == 0 && !part && !o.all { continue }
+        if !o.all && hemorrhage.rest.is_resting(before, it, f.now) {
+            if !part {
+                f.back += 1
+                f.back_bytes += it.bytes
+            }
+            continue
+        }
+        kept.push(it.clone())
+    }
+    f.report.items = move kept
+}
+
+fn notes(l: hemorrhage.screen.Look, f: Found) -> Vec<str> {
+    let out: Vec<str> = []
+    if f.shut.len() > 0 {
+        let some = f.shut.slice(0, std.num.min(f.shut.len(), 4))
+        out.push(l.gray("skipped while open: ${std.text.join(some, ", ")}${if f.shut.len() > 4 { " and ${f.shut.len() - 4} more" } else { "" }}. quit them to clean more."))
+    }
+    if f.maybe > 0 { out.push(l.gray("kept ${hemorrhage.view.count(f.maybe, "place", "places")} that may be open. only your password can tell.")) }
+    if f.back > 0 { out.push(l.gray("${hemorrhage.view.count(f.back, "place", "places")} filled up again since you cleaned, ${hemorrhage.view.size(f.back_bytes)}. apps need those. --all shows them.")) }
+    out
+}
+
+fn check_again(home: str, f: Found, chosen: Vec<hemorrhage.scan.Item>, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>, live: hemorrhage.scan.Live) -> Vec<hemorrhage.scan.Item> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let again: Vec<hemorrhage.scan.Item> = []
+    for it in chosen {
+        let x = it.clone()
+        x.bytes = 0
+        x.kept = 0
+        x.files = 0
+        x.newest = 0
+        x.later = 0
+        x.flags = 0
+        again.push(move x)
+    }
+    let checks = false
+    for it in again { if it.kind == hemorrhage.rules.Kind.Cache { checks = true } }
+    if checks {
+        let p = hemorrhage.clean.begin(home, f.list, f.now)
+        p.fill(hemorrhage.tools.is_real_home(home))
+        p.still(mut again)
+    }
+    let r = hemorrhage.scan.run(home, [], false, move again, threads, show, stage)
+    let out = std.mem.take(mut r.items)
+    for i in 0..out.len() {
+        let was = chosen[i]
+        if r.stopped { out[i].why = "stopped" }
+        if out[i].run.len() > 0 {
+            out[i].whole = out[i].bytes + out[i].kept
+            if out[i].flags & hemorrhage.scan.PART != 0 || was.flags & hemorrhage.scan.PART != 0 {
+                out[i].bytes = 0
+                out[i].flags |= hemorrhage.scan.PART
+            }
+            continue
+        }
+        if was.group == hemorrhage.clean.PROJECT && out[i].flags & (hemorrhage.scan.HAS_GIT | hemorrhage.scan.UNREAD) != 0 { out[i].why = "holds a git repository, or can't be read" }
+        if hemorrhage.mac.ident_at(was.path) is .Some(id) {
+            if id.dev != was.id.dev || id.ino != was.id.ino { out[i].why = "changed" }
+            out[i].id.changed = id.changed
+        } else {
+            out[i].why = "gone"
+        }
+        if out[i].why.is_empty() && was.kind == hemorrhage.rules.Kind.Project && !hemorrhage.guard.is_recent(was, f.now) && hemorrhage.guard.is_recent(out[i], f.now) { out[i].why = "changed just now" }
+    }
+    keep_after_unread(mut out)
+    if r.stopped {
+        live.stop.store(1, .Relaxed)
+        for i in 0..out.len() { out[i].why = "stopped" }
+    }
+    if !r.stopped { hemorrhage.guard.review(home, mut out, f.list, f.git) }
+    if !r.stopped { check_projects(home, f.list, f.git, mut out) }
+    out
+}
+
+fn with_system(l: hemorrhage.screen.Look, home: str, a: hemorrhage.admin.Admin, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>, mut f: Found) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let c = context(l, home, threads)
+    let (things, quit) = hemorrhage.screen.during(show, "scanning", "checking macOS files", stage) { hemorrhage.system.find(c, a, f.list) }
+    f.things = move things
+    f.report.stopped = quit
+    for it in hemorrhage.system.items(f.things) { f.report.items.push(it.clone()) }
+    f.report.sort()
+}
+
+fn check_projects(home: str, list: Vec<str>, git: str, mut items: Vec<hemorrhage.scan.Item>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let paths: Vec<str> = []
+    for it in items { if it.group == hemorrhage.clean.PROJECT { for k in it.picks { paths.push("${it.path}/${if k.ends_with("/") { k[0..k.len() - 1].clone() } else { k.clone() }}") } } }
+    if paths.len() == 0 { return }
+    let said = hemorrhage.guard.git_says(paths, git)
+    let lost: std.Set<str> = std.Set.new()
+    for i in 0..paths.len() { if paths[i].ends_with("/.dart_tool") && !said[i].is_empty() { let _ = lost.insert(hemorrhage.rules.split_last(paths[i]).0.clone()) } }
+    let at: u64 = 0
+    for i in 0..items.len() {
+        if items[i].group != hemorrhage.clean.PROJECT { continue }
+        let kept: Vec<str> = []
+        for k in items[i].picks {
+            let (dir, name) = hemorrhage.rules.split_last(paths[at])
+            let alone = items[i].what == hemorrhage.scan.FLUTTER && name == "build" && (lost.contains(dir) || !hemorrhage.config.is_folder("$dir/.dart_tool"))
+            if said[at].is_empty() && !alone && !hemorrhage.guard.listed(list, paths[at]) { kept.push(k.clone()) }
+            at += 1
+        }
+        if kept.len() == 0 && items[i].why.is_empty() { items[i].why = "on your keep list, or tracked by git" }
+        items[i].picks = move kept
+    }
+}
+
+const FRESH: u64 = 2_000_000_000
+
+fn check_inside(home: str, now: i64, mut items: Vec<hemorrhage.scan.Item>, threads: u64, stage: std.sync.Mutex<hemorrhage.stage.Stage>) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Fs, std.tasks.Tasks } {
+    let again: Vec<hemorrhage.scan.Item> = []
+    let at: Vec<u64> = []
+    for i in 0..items.len() {
+        let whole = items[i].kind == hemorrhage.rules.Kind.Project
+        if (items[i].group != hemorrhage.clean.PROJECT && !whole) || !items[i].why.is_empty() || (items[i].picks.len() == 0 && !whole) { continue }
+        if whole {
+            let was = items[i].id
+            let fresh = hemorrhage.guard.is_recent(items[i], now)
+            if hemorrhage.mac.ident_at(items[i].path) is .Some(id) {
+                if id.dev != was.dev || id.ino != was.ino { items[i].why = "changed" } else if !fresh && now - id.changed < hemorrhage.guard.WEEK { items[i].why = "changed just now" }
+                items[i].id.changed = id.changed
+            } else {
+                items[i].why = "gone"
+            }
+            if !items[i].why.is_empty() { continue }
+        }
+        let x = items[i].clone()
+        x.newest = 0
+        x.later = 0
+        x.flags = 0
+        again.push(move x)
+        at.push(i)
+    }
+    if again.len() == 0 { return }
+    let r = hemorrhage.scan.run(home, [], false, move again, threads, .None, stage)
+    for k in 0..at.len() {
+        let i = at[k]
+        if r.items[k].flags & (hemorrhage.scan.HAS_GIT | hemorrhage.scan.UNREAD) != 0 { items[i].why = "holds a git repository, or can't be read" }
+        items[i].flags = r.items[k].flags
+        if items[i].kind != hemorrhage.rules.Kind.Project { continue }
+        if items[i].why.is_empty() && !hemorrhage.guard.is_recent(items[i], now) && hemorrhage.guard.is_recent(r.items[k], now) { items[i].why = "changed just now" }
+        items[i].newest = r.items[k].newest
+        items[i].later = r.items[k].later
+    }
+    keep_after_unread(mut items)
+}
+
+fn recheck(home: str, f: Found, mut items: Vec<hemorrhage.scan.Item>, threads: u64, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> u64 needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let labels: std.Set<str> = std.Set.new()
+    for it in items { if it.why.is_empty() && it.kind == hemorrhage.rules.Kind.Cache && it.group != hemorrhage.clean.PROJECT { let _ = labels.insert(it.what.clone()) } }
+    let first = std.perf.now_ns()
+    check_inside(home, f.now, mut items, threads, stage)
+    hemorrhage.guard.review(home, mut items, f.list, f.git)
+    check_projects(home, f.list, f.git, mut items)
+    for i in 0..items.len() {
+        if items[i].run.len() == 0 || !items[i].why.is_empty() { continue }
+        if !hemorrhage.tools.still_ready(items[i]) { items[i].why = "it changed" }
+        for r in hemorrhage.tools.settled_by(home, items[i]) { if hemorrhage.guard.listed(f.list, r) { items[i].why = "on your keep list" } }
+    }
+    if labels.len() == 0 { return first }
+    let stages = hemorrhage.tools.is_real_home(home)
+    let start = first
+    for _ in 0..2 {
+        start = std.perf.now_ns()
+        let p = hemorrhage.clean.begin(home, f.list, f.now)
+        p.only = labels.clone()
+        p.fill(stages)
+        p.still(mut items)
+        if std.perf.now_ns() - start < FRESH { break }
+    }
+    if std.perf.now_ns() - first > FRESH {
+        check_inside(home, f.now, mut items, threads, stage)
+        check_projects(home, f.list, f.git, mut items)
+    }
+    start
+}
+
+fn since_when(checked: u64) -> u64 { std.num.max(checked, std.perf.now_ns() - FRESH / 2) }
+
+fn picked_from(it: hemorrhage.scan.Item, at: u64, later: Vec<(u64, u64)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in later { if x.0 == at { out.push(it.picks[x.1].clone()) } }
+    out
+}
+
+fn remove_batch(home: str, f: Found, mut batch: Vec<hemorrhage.scan.Item>, mut last: u64, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>, live: hemorrhage.scan.Live, total: u64) -> Vec<hemorrhage.wipe.Count> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let sums: Vec<hemorrhage.wipe.Count> = std.Vec.filled(batch.len(), hemorrhage.wipe.Count { gone: 0, left: 0 })
+    let went: Vec<Vec<str>> = []
+    for _ in batch { went.push([]) }
+    let at: Vec<u64> = []
+    for i in 0..batch.len() { at.push(i) }
+    let now = batch.clone()
+    loop {
+        let later: Vec<(u64, u64)> = []
+        let got = hemorrhage.wipe.run(home, now, threads, show, stage, live, total, last + FRESH, mut later)
+        let waits: std.Set<(u64, u64)> = std.Set.new()
+        for x in later { let _ = waits.insert(x) }
+        for i in 0..now.len() {
+            sums[at[i]].gone += got[i].gone
+            sums[at[i]].left += got[i].left
+            for n in 0..now[i].picks.len() { if !waits.contains((i, n)) { went[at[i]].push(now[i].picks[n].clone()) } }
+        }
+        if later.len() == 0 { break }
+        let next: Vec<hemorrhage.scan.Item> = []
+        let next_at: Vec<u64> = []
+        let had: Vec<u64> = []
+        for i in 0..now.len() {
+            let left = picked_from(now[i], i, later)
+            if left.len() == 0 { continue }
+            let x = now[i].clone()
+            had.push(left.len())
+            x.picks = move left
+            next.push(move x)
+            next_at.push(at[i])
+        }
+        last = since_when(recheck(home, f, mut next, threads, stage))
+        for i in 0..next.len() {
+            let n = next_at[i]
+            if next[i].why.is_empty() {
+                sums[n].left += had[i] - next[i].picks.len()
+            } else {
+                sums[n].left += had[i]
+                if went[n].len() == 0 { batch[n].why = next[i].why.clone() }
+            }
+        }
+        now = []
+        at = []
+        for i in 0..next.len() { if next[i].why.is_empty() {
+            now.push(next[i].clone())
+            at.push(next_at[i])
+        } }
+        if now.len() == 0 { break }
+        let _ = hemorrhage.system.is_stopped(live, show.is_some())
+    }
+    for i in 0..batch.len() { if batch[i].picks.len() > 0 && batch[i].why.is_empty() { batch[i].picks = went[i].clone() } }
+    sums
+}
+
+fn remove_all(home: str, f: Found, mut sure: Vec<hemorrhage.scan.Item>, since: u64, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>, live: hemorrhage.scan.Live) -> Vec<hemorrhage.wipe.Count> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let out: Vec<hemorrhage.wipe.Count> = []
+    let total: u64 = 0
+    for it in sure { total += it.files }
+    let last = since
+    let from: u64 = 0
+    while from < sure.len() {
+        let to = from + 1
+        let weight = sure[from].files
+        while to < sure.len() && sure[from].run.len() == 0 && sure[to].run.len() == 0 && weight + sure[to].files <= 20000 {
+            weight += sure[to].files
+            to += 1
+        }
+        let batch: Vec<hemorrhage.scan.Item> = []
+        let lost: Vec<u64> = []
+        for i in from..to {
+            batch.push(sure[i].clone())
+            lost.push(sure[i].picks.len())
+        }
+        if live.stop.load(.Relaxed) == 0 && (sure[from].run.len() > 0 || std.perf.now_ns() - last > FRESH) {
+            last = since_when(recheck(home, f, mut batch, threads, stage))
+        }
+        let links = if batch[0].why.is_empty() { hemorrhage.tools.brew_links(batch[0]) } else { [] }
+        for i in 0..batch.len() { lost[i] = if batch[i].why.is_empty() { lost[i] - batch[i].picks.len() } else { 0 } }
+        let _ = hemorrhage.system.is_stopped(live, show.is_some())
+        let got = remove_batch(home, f, mut batch, mut last, threads, show, stage, live, total)
+        for i in 0..got.len() { out.push(hemorrhage.wipe.Count { gone: got[i].gone, left: got[i].left + lost[i] }) }
+        hemorrhage.tools.put_back(links)
+        for i in from..to { sure[i] = batch[i - from].clone() }
+        from = to
+    }
+    live.over.store(1, .Release)
+    if show is .Some(look) { if sure.len() > 0 { hemorrhage.screen.watch_wipe(look, home, sure, total, live, stage, true) } }
+    out
+}
+
+fn finish(o: Options, name: str, l: hemorrhage.screen.Look, home: str, a: hemorrhage.admin.Admin, f: Found, all: Vec<hemorrhage.scan.Item>, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> (Vec<hemorrhage.scan.Item>, Vec<hemorrhage.wipe.Count>) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let chosen: Vec<hemorrhage.scan.Item> = []
+    for it in all { if hemorrhage.system.index(it).is_none() { chosen.push(it.clone()) } }
+    let live = hemorrhage.scan.Live.new()
+    let since = std.perf.now_ns()
+    let sure = check_again(home, f, chosen, threads, show, stage, live)
+    let counts: Vec<hemorrhage.wipe.Count> = []
+    if o.dry {
+        for it in sure { counts.push(hemorrhage.wipe.Count { gone: 0, left: if it.why.is_empty() { 0 } else { 1 } }) }
+    } else {
+        counts = remove_all(home, f, mut sure, since, std.num.min(threads, 4), show, stage, live)
+        measure_tools(home, mut sure, counts, threads, stage, f.now)
+    }
+    if chosen.len() < all.len() {
+        if show is .Some(look) { hemorrhage.screen.wait(look, name, if o.dry { "checking macOS files" } else { "removing macOS files" }) }
+        let c = context(l, home, threads)
+        for it in all { if hemorrhage.system.index(it) is .Some(n) {
+            let x = it.clone()
+            let names: Vec<str> = []
+            let halted = hemorrhage.system.is_stopped(live, show.is_some())
+            let (bytes, gone, left) = if halted { (0u64, 0u64, 1u64) } else { hemorrhage.system.remove(c, a, f.things[n], f.list, o.dry, live, show.is_some(), mut names) }
+            x.picks = move names
+            x.bytes = bytes
+            if gone == 0 { x.why = if live.stop.load(.Relaxed) != 0 { "stopped" } else if a.ready() { "it changed, or macOS refused" } else { "it needs your password" } }
+            sure.push(move x)
+            counts.push(hemorrhage.wipe.Count { gone, left })
+        } }
+    }
+    let log = hemorrhage.journal.begin(home, name, o.dry)
+    let bytes: u64 = 0
+    let done: u64 = 0
+    for i in 0..sure.len() {
+        let size = hemorrhage.view.size(sure[i].bytes)
+        if counts[i].left == 0 {
+            bytes += sure[i].bytes
+            done += 1
+            for k in sure[i].picks { if sure[i].picks.len() > 1 { log.row("PART", if k.starts_with("/") { k.clone() } else { "${sure[i].path}/$k" }, sure[i].what) } }
+            log.row("REMOVED", sure[i].shown(), if sure[i].run.len() > 0 { "owner command: ${sure[i].command()}" } else if sure[i].picks.len() > 1 { "${sure[i].picks.len()} items, $size" } else { size })
+        } else if !sure[i].why.is_empty() {
+            log.row("SKIPPED", sure[i].shown(), sure[i].why)
+        } else {
+            log.row("FAILED", sure[i].shown(), "error")
+        }
+    }
+    log.save(done, bytes)
+    if !o.dry && name == "clean" {
+        let ok: Vec<hemorrhage.scan.Item> = []
+        for i in 0..sure.len() { if counts[i].left == 0 { ok.push(sure[i].clone()) } }
+        hemorrhage.rest.save(home, std.sys.Clock.wall().ns / 1000000000, ok)
+    }
+    (sure, counts)
+}
+
+fn measure_tools(home: str, mut items: Vec<hemorrhage.scan.Item>, counts: Vec<hemorrhage.wipe.Count>, threads: u64, stage: std.sync.Mutex<hemorrhage.stage.Stage>, now: i64) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Fs, std.tasks.Tasks } {
+    let again: Vec<hemorrhage.scan.Item> = []
+    let at: Vec<u64> = []
+    for i in 0..items.len() {
+        if items[i].run.len() == 0 || counts[i].left > 0 { continue }
+        hemorrhage.tools.done(home, items[i].what, now)
+        if items[i].path.is_empty() || items[i].flags & hemorrhage.scan.PART == 0 { continue }
+        if hemorrhage.scan.place(.Cache, items[i].what, items[i].path) is .Some(x) {
+            again.push(x.clone())
+            at.push(i)
+        }
+    }
+    if again.len() == 0 { return }
+    let r = hemorrhage.scan.run(home, [], false, move again, threads, .None, stage)
+    for k in 0..at.len() {
+        let left = r.items[k].bytes + r.items[k].kept
+        let was = items[at[k]].whole
+        items[at[k]].bytes = if was > left { was - left } else { 0 }
+    }
+}
+
+fn tell(o: Options, name: str, l: hemorrhage.screen.Look, home: str, f: Found, items: Vec<hemorrhage.scan.Item>, counts: Vec<hemorrhage.wipe.Count>, extra: str) -> u8 needs { hemorrhage.mac.Sys, std.sys.Stdio } {
+    let bytes: u64 = 0
+    let done: u64 = 0
+    let projects = name == "purge"
+    say("\n")
+    for i in 0..items.len() {
+        let tool = items[i].run.len() > 0
+        let path = if tool { items[i].command() } else if projects { hemorrhage.view.short(home, items[i].path) } else { "${items[i].what}  ${hemorrhage.view.short(home, items[i].shown())}" }
+        let size = if tool && items[i].bytes == 0 { "done" } else { hemorrhage.view.size(items[i].bytes) }
+        if counts[i].left == 0 {
+            bytes += items[i].bytes
+            done += 1
+            say(if o.dry { "  ${l.gray("○ $path, $size")}\n" } else { "  ✓ ${l.gray("$path, $size")}\n" })
+        } else if !items[i].why.is_empty() {
+            say("  ${l.red("✗")} $path, kept: ${items[i].why}.\n")
+        } else {
+            bytes += items[i].bytes
+            say("  ${l.red("✗")} $path, not fully deleted. it was stopped, or macOS refused.\n")
+        }
+    }
+    let sum = l.stamp(hemorrhage.view.size(bytes))
+    let lines: Vec<str> = [if o.dry { "$sum would go. nothing was deleted." } else { "${hemorrhage.bleed.smear(l, sum)} gone." }]
+    if f.unsure > 0 { lines.push(l.gray("kept ${hemorrhage.view.count(f.unsure, "place", "places")} it couldn't check.")) }
+    lines.push(l.gray("${hemorrhage.view.count(done, "place", "places")}, ${hemorrhage.view.size(hemorrhage.mac.free_space(home))} free"))
+    for x in notes(l, f) { lines.push(x.clone()) }
+    if !extra.is_empty() { lines.push(l.gray(extra)) }
+    let whole = done == items.len() && f.unsure == 0
+    summary(l, if o.dry { "dry run" } else if whole { "$name complete" } else { "$name incomplete" }, lines)
+    if whole { 0 } else { 1 }
+}
+
+fn can_delete_here(home: str) -> bool needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    let some = false
+    for d in ["Library/Caches", "Library/Logs"] {
+        if !hemorrhage.config.is_folder("$home/$d") { continue }
+        if hemorrhage.admin.writable("$home/$d") { return true }
+        some = true
+    }
+    !some
+}
+
+fn unreadable() -> str { "can't read your settings in ~/.config, so nothing was touched." }
+
+fn perform(o: Options, job: Job, l: hemorrhage.screen.Look, home: str, roots: Vec<str>, threads: u64, mut t: hemorrhage.term.Term, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> hemorrhage.kit.Ending needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let a = hemorrhage.admin.of(home, hemorrhage.tools.is_real_home(home))
+    if job == Job.Purge { return perform_as(o, job, l, home, roots, threads, false, mut a, mut t, stage) }
+    if !o.dry && !can_delete_here(home) {
+        t.close()
+        say("\n  this window isn't allowed to change ~/Library/Caches, so nothing was touched.\n\n")
+        return .Done { code: 1 }
+    }
+    a.refused = o.door == Door.Refused
+    if o.door == Door.Shut || o.door == Door.Refused { return perform_as(o, job, l, home, roots, threads, false, mut a, mut t, stage) }
+    match a.ask(l, mut t, "clean", reason(o, .Clean), true) {
+        .Skip => return perform_as(o, job, l, home, roots, threads, false, mut a, mut t, stage),
+        .Cancel => return .Left { note: "nothing was deleted." },
+        .Yes => (),
+    }
+    let awake = if o.door == Door.Open { hemorrhage.admin.nobody() } else { a.stay_awake() }
+    let out = perform_as(o, job, l, home, roots, threads, true, mut a, mut t, stage)
+    hemorrhage.admin.sleep(move awake)
+    a.end()
+    out
+}
+
+fn perform_as(o: Options, job: Job, l: hemorrhage.screen.Look, home: str, roots: Vec<str>, threads: u64, deep: bool, mut a: hemorrhage.admin.Admin, mut t: hemorrhage.term.Term, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> hemorrhage.kit.Ending needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let projects = job == Job.Purge
+    let name = if projects { "purge" } else { "clean" }
+    let show: Option<hemorrhage.screen.Look> = if std.tasks.Tasks.width() > 1 { .Some(l) } else { .None }
+    let f = find(o, job, home, roots, threads, show, stage) catch {
+        std.Malformed { .. } => {
+            t.close()
+            say("\n  ${unreadable()}\n\n")
+            return .Done { code: 1 }
+        }
+    }
+    if deep && !f.report.stopped { with_system(l, home, a, threads, show, stage, mut f) }
+    if f.report.stopped { return .Left { note: "stopped. nothing was deleted." } }
+    let extra = if a.refused { "macOS files were skipped, the password didn't work." } else { "" }
+    let menu = hemorrhage.pick.Menu.from(home, f.report.items, projects, f.now, o.empty)
+    if menu.rows.len() == 0 {
+        t.close()
+        let lines: Vec<str> = ["nothing to remove. looked at ${hemorrhage.view.grouped(f.report.files)} files."]
+        if f.unsure > 0 { lines.push(l.gray("kept ${hemorrhage.view.count(f.unsure, "place", "places")} it couldn't check.")) }
+        for x in notes(l, f) { lines.push(x.clone()) }
+        if !extra.is_empty() { lines.push(l.gray(extra)) }
+        lines.push(l.gray("${hemorrhage.view.size(hemorrhage.mac.free_space(home))} free"))
+        summary(l, "$name complete", lines)
+        return .Done { code: if f.unsure > 0 { 1 } else { 0 } }
+    }
+    let going = hemorrhage.pick.choose(l, mut t, mut menu)
+    if going && menu.totals().1 > 0 { going = hemorrhage.pick.confirm(l, mut t, menu, o.dry) } else { going = false }
+    if !going { return .Left { note: "nothing was deleted." } }
+    let chosen: Vec<hemorrhage.scan.Item> = []
+    let off: Vec<hemorrhage.scan.Item> = []
+    for x in menu.rows { if x.on { chosen.push(f.report.items[x.item].clone()) } else { off.push(f.report.items[x.item].clone()) } }
+    for i in 0..chosen.len() { if chosen[i].run.len() > 0 && hemorrhage.tools.overlaps(home, chosen[i], off) { chosen[i].why = "it would also clean a place you left out" } }
+    f.list = match hemorrhage.guard.keep_list(home) {
+        .Some(k) => k,
+        .None => {
+            t.close()
+            say("\n  ${unreadable()}\n\n")
+            return .Done { code: 1 }
+        }
+    }
+    if deep && !o.dry && !a.ready() {
+        for it in chosen { if hemorrhage.system.index(it).is_some() {
+            let _ = a.ask(l, mut t, name, "your password is needed again to remove the macOS files.", true)
+            break
+        } }
+    }
+    let (sure, counts) = finish(o, name, l, home, a, f, chosen, threads, show, stage)
+    t.close()
+    .Done { code: tell(o, name, l, home, f, sure, counts, extra) }
+}
+
+fn colors() -> hemorrhage.stage.Colors needs { std.sys.Env } {
+    let term = std.sys.Env.var("TERM") ?? ""
+    let app = std.sys.Env.var("TERM_PROGRAM") ?? ""
+    let depth = std.sys.Env.var("COLORTERM") ?? ""
+    if term.is_empty() || term == "dumb" { return .None }
+    let full: Vec<str> = ["iTerm.app", "WezTerm", "ghostty", "vscode", "rex", "WarpTerminal"]
+    if depth == "truecolor" || depth == "24bit" || term.ends_with("direct") || term == "xterm-kitty" || term == "xterm-ghostty" || full.contains(app) { .Full } else { .Few }
+}
+
+fn edit_paths(l: hemorrhage.screen.Look, home: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let path = "${hemorrhage.config.folder(home)}/purge_paths"
+    let roots = hemorrhage.config.purge_roots(home) ?? []
+    if !hemorrhage.config.exists(path) {
+        let text = "# folders searched by hemorrhage purge, one per line\n"
+        for r in roots { text.push("${hemorrhage.view.short(home, r)}\n") }
+        if !hemorrhage.config.write(home, "purge_paths", text) {
+            hemorrhage.kit.complain("can't write $path.")
+            return 1
+        }
+    }
+    let editor = std.sys.Env.var("EDITOR") ?? std.sys.Env.var("VISUAL") ?? "vim"
+    if editor.trim().is_empty() { editor = "vim" }
+    let got = hemorrhage.tool.attach(["/bin/sh", "-c", "exec $editor \"$$1\"", "sh", path.clone()])
+    let lines: Vec<str> = []
+    for r in hemorrhage.config.purge_roots(home) ?? [] { lines.push(if hemorrhage.config.is_folder(r) { hemorrhage.view.short(home, r) } else { l.gray("${hemorrhage.view.short(home, r)}, not found") }) }
+    lines.push(l.gray("saved in ${hemorrhage.view.short(home, path)}"))
+    summary(l, "purge folders", lines)
+    if got < 0 || got > 255 { 1 } else { got.to_u8() }
+}
+
+fn start(o: Options) -> u8 needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if hemorrhage.mac.Sys.geteuid() == 0 {
+        std.sys.Stdio.eprintln("hemorrhage: don't run this with sudo. it asks for your password when it needs it.")
+        return 2
+    }
+    let home = std.sys.Fs.resolve(std.sys.Env.var("HOME") ?? "") catch { std.sys.IoError { .. } => "" }
+    if home.len() < 2 {
+        std.sys.Stdio.eprintln("hemorrhage: can't find your home folder.")
+        return 2
+    }
+    let roots: Vec<str> = []
+    if o.job == Job.Analyze && o.roots.len() > 1 && !o.json {
+        hemorrhage.kit.complain("more than one folder only works with --json.")
+        return 1
+    }
+    for r in o.roots {
+        if o.job == Job.Analyze || o.job == Job.Uninstall { break }
+        let full = hemorrhage.config.on_disk(std.sys.Fs.resolve(r) catch { std.sys.IoError { .. } => "" })
+        let known = hemorrhage.mac.ident_at(full).is_some()
+        if !known || (full != home && !hemorrhage.rules.is_inside(home, full)) {
+            std.sys.Stdio.eprintln("hemorrhage: $r isn't a folder inside your home folder.")
+            return 2
+        }
+        roots.push(full)
+    }
+    let color = std.sys.Stdio.is_tty(1) && std.sys.Env.var("NO_COLOR").is_none()
+    let threads = if o.threads > 0 { o.threads } else { std.num.min(std.tasks.Tasks.width(), 8) }
+    let stage = std.sync.Mutex.new(hemorrhage.stage.Stage.new(if color { colors() } else { .None }))
+    defer { let _ = std.sync.Mutex.into_inner(move stage) }
+    let tty = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    if o.paths {
+        if !tty {
+            hemorrhage.kit.complain("--paths opens an editor, so it needs a terminal.")
+            return 1
+        }
+        return edit_paths(hemorrhage.screen.Look { color, moving: false, full: colors() == hemorrhage.stage.Colors.Full }, home)
+    }
+    if tty && !o.json && !o.watch && (o.job != Job.Menu || roots.len() == 0) {
+        let still = o.still || std.sys.Env.var("HEMORRHAGE_STILL").is_some()
+        return session(o, hemorrhage.screen.Look { color, moving: !still, full: colors() == hemorrhage.stage.Colors.Full }, home, roots, threads, stage)
+    }
+    if o.job != Job.Menu && o.job != Job.Clean && o.job != Job.Purge { return plain(o, context(hemorrhage.screen.Look { color, moving: false, full: colors() == hemorrhage.stage.Colors.Full }, home, threads), stage) }
+    if o.job != Job.Menu && !o.dry && !o.json && !o.yes {
+        std.sys.Stdio.eprintln("hemorrhage: this needs a terminal, so you can pick and confirm. Add --dry-run for a plain list.")
+        return 1
+    }
+    let f = find(o, o.job, home, roots, threads, .None, stage) catch {
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("hemorrhage: ${unreadable()}")
+            return 1
+        }
+    }
+    let a = hemorrhage.admin.of(home, hemorrhage.tools.is_real_home(home))
+    if o.job == Job.Clean && a.ready() { with_system(hemorrhage.screen.Look { color, moving: false }, home, a, threads, .None, stage, mut f) }
+    if o.yes && !o.json {
+        let look = hemorrhage.screen.Look { color, moving: false }
+        let chosen: Vec<hemorrhage.scan.Item> = []
+        for it in f.report.items { if (it.bytes > 0 || o.empty) && !hemorrhage.guard.is_recent(it, f.now) { chosen.push(it.clone()) } }
+        let (sure, counts) = finish(o, "purge", look, home, a, f, chosen, threads, .None, stage)
+        return tell(o, "purge", look, home, f, sure, counts, "")
+    }
+    let r = f.report
+    if o.json {
+        say("${as_json(r)}\n")
+        return 0
+    }
+    let after = ""
+    for x in notes(hemorrhage.screen.Look { color, moving: false, full: colors() == hemorrhage.stage.Colors.Full }, f) { after.push("$x\n") }
+    if o.job == Job.Clean && !a.ready() { after.push("macOS files need your password. run sudo -v first to see them here.\n") }
+    let limit = hemorrhage.view.shown(r.items, o.all)
+    if limit == 0 {
+        say("nothing worth deleting. looked at ${hemorrhage.view.grouped(r.files)} files. see small and shared places with --all.\n$after")
+        return 0
+    }
+    say(hemorrhage.view.list(hemorrhage.view.Paint { look: hemorrhage.screen.Look { color, moving: false, full: colors() == hemorrhage.stage.Colors.Full } }, home, r, limit, std.sys.Clock.wall().ns / 1000000000))
+    say("${after}nothing was deleted. run hemorrhage clean or hemorrhage purge to pick what goes.\n")
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.tasks.PoolTasks } {
+        match parse_args(std.os.args()) {
+            .Help => {
+                say(HELP)
+                0
+            }
+            .Version => {
+                say("hemorrhage $VERSION\n")
+                0
+            }
+            .Wrong { why } => {
+                std.sys.Stdio.eprintln("hemorrhage: $why. Try hemorrhage --help.")
+                2
+            }
+            .Go { options } => {
+                if !options.shell.is_empty() && !options.dry {
+                    say(hemorrhage.completion.script(options.shell))
+                    0
+                } else {
+                    start(options)
+                }
+            }
+        }
+    }
+}

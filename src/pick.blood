@@ -1,0 +1,360 @@
+namespace hemorrhage.pick
+
+pub struct Row { item: u64, group: u64, place: str, label: str, size: u64, kept: u64, age: str, path: str, on: bool, part: bool = false, used: i64 = 0 }
+
+pub struct Menu { rows: Vec<Row>, at: u64, top: u64, query: str, note: str, projects: bool, title: str = "clean", one: str = "cache", many: str = "caches", doom: str = FOR_GOOD, side: u64 = 28, strict: bool = false, apps: bool = false, order: u64 = 0, back: bool = false }
+
+pub const RECENT: i64 = 604800
+pub const FOR_GOOD: str = "delete for good"
+
+pub fn Menu.from(home: str, items: Vec<hemorrhage.scan.Item>, projects: bool, now: i64, empty: bool) -> Menu {
+    let groups: Vec<(str, u64, Vec<u64>)> = []
+    let known: Map<str, u64> = Map.new()
+    for i in 0..items.len() {
+        let part = items[i].flags & hemorrhage.scan.PART != 0
+        if items[i].bytes + items[i].kept == 0 && !empty && !part { continue }
+        let key = if !projects { "${items[i].shown()}\n${items[i].what}" } else if items[i].group.is_empty() { items[i].path.clone() } else { items[i].group.clone() }
+        let at = known.get(key) ?? groups.len()
+        if at == groups.len() {
+            known.insert(key.clone(), at)
+            groups.push((move key, 0, []))
+        }
+        groups[at].1 += items[i].bytes
+        groups[at].2.push(i)
+    }
+    groups.sort_by { a, b => if a.1 == b.1 { a.0.cmp(b.0) } else { b.1.cmp(a.1) } }
+    let m = Menu { rows: [], at: 0, top: 0, query: "", note: "", projects }
+    if projects {
+        m.title = "purge"
+        m.one = "artifact"
+        m.many = "artifacts"
+        m.side = 16
+    }
+    for g in 0..groups.len() {
+        for i in groups[g].2 {
+            let it = items[i]
+            let inner = projects && now - it.id.changed >= RECENT && now - it.newest < RECENT
+            let part = it.flags & hemorrhage.scan.PART != 0
+            m.rows.push(Row {
+                item: i
+                group: g
+                part
+                place: if projects { hemorrhage.view.short(home, groups[g].0) } else { it.what.clone() }
+                label: if projects { inside(groups[g].0, it.path) } else if part { it.command() } else if it.what.starts_with("User app") { hemorrhage.rules.split_last(it.shown()).1 } else { hemorrhage.view.count(it.picks.len(), "item", "items") }
+                size: it.bytes
+                kept: it.kept
+                age: if part { "" } else if inner { "<7d" } else { hemorrhage.view.age(if projects { it.id.changed } else { it.last() }, now) }
+                path: if part { it.command() } else { hemorrhage.view.short(home, it.shown()) }
+                on: !projects || !hemorrhage.guard.is_recent(it, now)
+            })
+        }
+    }
+    m
+}
+
+fn inside(owner: str, path: str) -> str {
+    if hemorrhage.procs.within(owner, path) && path.len() > owner.len() { path[owner.len() + 1..path.len()].clone() } else { hemorrhage.rules.split_last(path).1 }
+}
+
+pub fn Menu.totals(m: Menu) -> (u64, u64) {
+    let bytes: u64 = 0
+    let count: u64 = 0
+    for r in m.rows {
+        if r.on {
+            bytes += r.size
+            count += 1
+        }
+    }
+    (bytes, count)
+}
+
+pub fn Menu.arrange(mut m: Menu) {
+    let order = m.order
+    let back = m.back
+    m.rows.sort_by { a, b =>
+        let x = if back { b } else { a }
+        let y = if back { a } else { b }
+        if order == 0 && x.used != y.used { x.used.cmp(y.used) } else if order == 2 && x.size != y.size { y.size.cmp(x.size) } else { lower(x.place).cmp(lower(y.place)) }
+    }
+    for i in 0..m.rows.len() { m.rows[i].group = i }
+}
+
+pub fn Menu.go(mut m: Menu, to: i64) { m.at = std.num.clamp(to, 0, m.rows.len().to_i64() - 1).to_u64() }
+
+pub fn Menu.jump(mut m: Menu, forward: bool) {
+    let g = m.rows[m.at].group
+    if forward {
+        for i in m.at..m.rows.len() {
+            if m.rows[i].group > g {
+                m.at = i
+                return
+            }
+        }
+    } else if g > 0 {
+        for i in 0..m.rows.len() {
+            if m.rows[i].group == g - 1 {
+                m.at = i
+                return
+            }
+        }
+    }
+}
+
+pub fn lower(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    for i in 0..raw.len() {
+        if raw[i] >= 'A' && raw[i] <= 'Z' { raw[i] += 32 }
+    }
+    std.text.from_utf8(raw) ?? s.clone()
+}
+
+pub fn Menu.find(mut m: Menu, from: u64) {
+    if m.query.is_empty() { return }
+    let want = lower(m.query)
+    for k in 0..m.rows.len() {
+        let i = (from + k) % m.rows.len()
+        if lower("${m.rows[i].place} ${m.rows[i].label}").contains(want) {
+            m.at = i
+            m.note = "n: next match"
+            return
+        }
+    }
+    m.note = "no match: ${m.query}"
+}
+
+pub fn Menu.press(mut m: Menu, k: hemorrhage.term.Key, page: u64) {
+    let here = m.at.to_i64()
+    match k {
+        .Up => m.go(here - 1),
+        .Down => m.go(here + 1),
+        .Left => m.go(here - page.to_i64()),
+        .Right => m.go(here + page.to_i64()),
+        .Top => m.go(0),
+        .Bottom => m.go(m.rows.len().to_i64()),
+        .Space => m.rows[m.at].on = !m.rows[m.at].on,
+        .Char { c } => {
+            if m.apps && (c == 's' || c == 'S') {
+                m.order = (m.order + 1) % 3
+                m.back = false
+                m.arrange()
+                m.at = 0
+            } else if m.apps && (c == 'o' || c == 'O') {
+                m.back = !m.back
+                m.arrange()
+                m.at = 0
+            } else if m.apps && (c == 'a' || c == 'A' || c == 'i' || c == 'I') {
+                m.note = "pick apps one by one"
+            } else if c == 'a' || c == 'A' {
+                for i in 0..m.rows.len() { m.rows[i].on = true }
+            } else if c == 'i' || c == 'I' {
+                for i in 0..m.rows.len() { m.rows[i].on = !m.rows[i].on }
+            } else if c == '[' {
+                m.jump(false)
+            } else if c == ']' {
+                m.jump(true)
+            } else if (c == 'x' || c == 'X') && m.projects {
+                let g = m.rows[m.at].group
+                for i in 0..m.rows.len() {
+                    if m.rows[i].group == g { m.rows[i].on = false }
+                }
+                m.jump(true)
+            } else if c == 'n' || c == 'N' {
+                m.find(m.at + 1)
+            }
+        }
+        _ => (),
+    }
+}
+
+fn marker(m: Menu, i: u64) -> str {
+    let up = i > 0 && m.rows[i - 1].group == m.rows[i].group
+    let down = i + 1 < m.rows.len() && m.rows[i + 1].group == m.rows[i].group
+    if up && down { "├" } else if down { "┌" } else if up { "└" } else { "─" }
+}
+
+pub fn row_text(m: Menu, i: u64, width: u64) -> str {
+    let r = m.rows[i]
+    let text = if r.part { "?" } else { hemorrhage.view.size(r.size) }
+    let size = hemorrhage.screen.before(text, 9)
+    if width < 30 { return hemorrhage.screen.clip("$text ${if m.projects { r.label.clone() } else { r.place.clone() }}", width) }
+    let label = std.num.min((width - 13) / 2, m.side)
+    let place = width - label - 12
+    "${hemorrhage.screen.pad(hemorrhage.screen.middle(r.place, place), place)} $size  ${hemorrhage.screen.pad(hemorrhage.screen.middle(r.label, label), label)}"
+}
+
+fn footer(l: hemorrhage.screen.Look, m: Menu, width: u64) -> str {
+    let skip = if m.projects { "  x skip project" } else { "" }
+    let nav = if m.projects { "↑↓ [] projects  / find" } else { "↑↓  / find" }
+    let sort = if m.order == 0 { "last used" } else if m.order == 1 { "name" } else { "size" }
+    let options: Vec<str> = if m.apps { ["$nav  space tick  s sorted by $sort  o reverse  enter  q quit", "$nav  space tick  s $sort  enter  q quit", "↑↓  space  s sort  enter  q quit", "↑↓  space  enter  q quit"] } else { [
+        "$nav  space tick  a all  i invert$skip  enter  q quit",
+        "$nav  space tick  a all$skip  enter  q quit",
+        "$nav  space tick  enter  q quit",
+        "↑↓  space  enter  q quit",
+    ] }
+    for o in options {
+        if hemorrhage.screen.cells(o) + 2 < width { return l.gray(o) }
+    }
+    l.gray("↑↓  enter  q quit")
+}
+
+pub fn page_of(size: hemorrhage.term.Size) -> u64 { if size.rows < 13 || size.cols < 30 { 0 } else { std.num.min(size.rows - 11, 50) } }
+
+pub fn draw(l: hemorrhage.screen.Look, mut m: Menu, size: hemorrhage.term.Size, typing: bool) -> hemorrhage.term.Frame {
+    let f = hemorrhage.term.Frame.new(l.color)
+    let page = page_of(size)
+    if page == 0 {
+        f.line(hemorrhage.screen.clip("needs 30 columns, 13 rows", size.cols - 1))
+        f.last("q quit")
+        return f
+    }
+    if m.at < m.top { m.top = m.at }
+    if m.at >= m.top + page { m.top = m.at - page + 1 }
+    if m.top + page > m.rows.len() { m.top = if m.rows.len() > page { m.rows.len() - page } else { 0 } }
+    let end = std.num.min(m.top + page, m.rows.len())
+    let (bytes, count) = m.totals()
+    let place = if m.rows.len() > page { "  ${m.at + 1}/${m.rows.len()}" } else { "" }
+    f.line("")
+    f.line("  ${l.head(m.title)}${l.gray(place)}")
+    let note = if m.note.is_empty() { "" } else { "  ${m.note}" }
+    f.line("  ${l.stamp(hemorrhage.view.size(bytes))}${if l.color { " " } else { ", " }}${l.gray(hemorrhage.screen.clip("$count selected$note", size.cols - 14))}")
+    f.line("")
+    for i in m.top..end {
+        let r = m.rows[i]
+        let box = if r.on { l.red("●") } else { l.gray("○") }
+        let text = row_text(m, i, size.cols - 13)
+        if i == m.at {
+            f.line("${l.red("➤")} $box ${l.dim(marker(m, i))} ${l.bold(text)}  ${l.gray(r.age)}")
+        } else {
+            f.line("  $box ${l.dim(marker(m, i))} ${if r.on { text } else { l.gray(text) }}  ${l.dim(r.age)}")
+        }
+    }
+    f.line("")
+    let r = m.rows[m.at]
+    if m.projects {
+        let sum: u64 = 0
+        let all: u64 = 0
+        let on: u64 = 0
+        for x in m.rows {
+            if x.group == r.group {
+                sum += x.size
+                all += 1
+                if x.on { on += 1 }
+            }
+        }
+        let full = "  ${hemorrhage.view.size(sum)}, $on of $all selected"
+        let tail = if size.cols < 50 { "  $on/$all" } else { move full }
+        let room = std.num.max(size.cols.to_i64() - 11 - hemorrhage.screen.cells(tail).to_i64(), 8).to_u64()
+        f.line("  ${l.gray("project")} ${hemorrhage.screen.middle(r.place, room)}${l.gray(tail)}")
+    }
+    f.line("  ${l.gray("path")}    ${hemorrhage.screen.middle(r.path, size.cols - 11)}")
+    f.line(if r.kept >= 1_000_000 { "  ${l.gray(hemorrhage.screen.clip("${hemorrhage.view.size(r.kept)} more is shared with other folders and stays.", size.cols - 3))}" } else { "" })
+    f.last("  ${if typing { "find ${hemorrhage.screen.clip(m.query, size.cols - 10)}${l.red("▌")}" } else { footer(l, m, size.cols) }}")
+    f
+}
+
+fn ask_query(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, mut m: Menu) needs { hemorrhage.mac.Sys } {
+    let old = m.query.clone()
+    let raw: Vec<u8> = []
+    loop {
+        m.query = std.text.from_utf8(raw) ?? m.query.clone()
+        let f = draw(l, mut m, hemorrhage.term.size(), true)
+        f.show()
+        match t.key(1000) {
+            .Enter => {
+                m.find(0)
+                return
+            }
+            .Quit => {
+                m.query = move old
+                return
+            }
+            .Delete => {
+                while raw.len() > 0 {
+                    let last = raw[raw.len() - 1]
+                    raw.truncate(raw.len() - 1)
+                    if last < 128 || last >= 192 { break }
+                }
+            }
+            .Space => raw.push(32),
+            .Char { c } => raw.push(c),
+            _ => (),
+        }
+    }
+}
+
+pub fn choose(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, mut m: Menu) -> bool needs { hemorrhage.mac.Sys } {
+    let was = (0u64, 0u64)
+    let dirty = true
+    loop {
+        let size = hemorrhage.term.size()
+        if dirty || was.0 != size.rows || was.1 != size.cols {
+            let f = draw(l, mut m, size, false)
+            f.show()
+            was = (size.rows, size.cols)
+            dirty = false
+        }
+        let k = hemorrhage.term.menu_key(t.key(250))
+        if k == hemorrhage.term.Key.None { continue }
+        dirty = true
+        if k == hemorrhage.term.Key.Quit { return false }
+        let page = page_of(size)
+        if page == 0 { continue }
+        if k == hemorrhage.term.Key.Enter {
+            if m.apps && m.totals().1 == 0 { m.rows[m.at].on = true }
+            return true
+        }
+        if k is .Char { c } && c == '/' {
+            ask_query(l, mut t, mut m)
+            continue
+        }
+        m.press(k, page)
+    }
+}
+
+pub fn confirm(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, m: Menu, dry: bool) -> bool needs { hemorrhage.mac.Sys } {
+    let (bytes, count) = m.totals()
+    let all: Vec<str> = []
+    for r in m.rows { if r.on { all.push(r.path.clone()) } }
+    ask(l, mut t, if dry { "dry run" } else { m.doom.clone() }, !dry && m.doom == FOR_GOOD, all, "${if dry { "preview" } else { "remove" }} ${hemorrhage.view.count(count, m.one, m.many)}, ${l.stamp(hemorrhage.view.size(bytes))}", m.strict)
+}
+
+pub fn ask(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, heading: str, bleeds: bool, all: Vec<str>, what: str, strict: bool) -> bool needs { hemorrhage.mac.Sys } {
+    let was = (0u64, 0u64)
+    let begin = std.perf.now_ns()
+    let y: u64 = 0
+    t.drain()
+    loop {
+        let size = hemorrhage.term.size()
+        let wet = bleeds && l.color && size.rows > 11
+        if was.0 != size.rows || was.1 != size.cols {
+            was = (size.rows, size.cols)
+            let f = hemorrhage.term.Frame.new(l.color)
+            f.line("")
+            f.line("  ${l.head(heading)}")
+            f.line("")
+            let room = if size.rows > 11 { size.rows - 9 } else { 2 }
+            for i in 0..std.num.min(all.len(), room) { f.line("  ${hemorrhage.screen.middle(all[i], size.cols - 3)}") }
+            if all.len() > room { f.line(l.gray("  and ${all.len() - room} more")) }
+            f.line("")
+            let keys = "enter ${l.gray("confirm")}  esc ${l.gray("cancel")}"
+            let tight = size.cols < 62
+            if tight { f.line("  $what") }
+            if tight && wet { f.line("") }
+            f.last(if tight { "  $keys" } else { "  $what  $keys" })
+            y = 5 + std.num.min(all.len(), room + 1)
+            f.clear_rest()
+            if wet { hemorrhage.bleed.under(l, what, begin, y, mut f) }
+            f.send()
+        } else if wet && l.moving {
+            let f = hemorrhage.term.Frame.patch(l.color)
+            hemorrhage.bleed.under(l, what, begin, y, mut f)
+            f.apply()
+        }
+        let k = t.key(if wet && l.moving { 60 } else { 250 })
+        if k == hemorrhage.term.Key.None { continue }
+        if k == hemorrhage.term.Key.Enter { return true }
+        if k is .Char { c } { return !strict && (c == 'y' || c == 'Y') }
+        return false
+    }
+}

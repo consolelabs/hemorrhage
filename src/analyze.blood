@@ -1,0 +1,798 @@
+namespace hemorrhage.analyze
+
+pub struct Place { label: str, path: str, insight: bool }
+
+pub struct Row { name: str, path: str, bytes: u64, dir: bool, link: bool = false, bits: u64 = 0, insight: bool = false, hint: str = "", hinted: bool = false }
+
+pub struct Page { path: str, rows: Vec<Row>, total: u64, at: u64 = 0, top: u64 = 0, query: str = "", on: Vec<str> = [], large: bool = false, note: str = "", snaps: u64 = 0 }
+
+pub struct Mark { path: str, at: u64, top: u64 }
+
+pub struct World { trees: Vec<hemorrhage.tree.Tree>, places: Vec<Place>, back: Vec<Mark>, surveyed: bool }
+
+const DAY: i64 = 86400
+
+fn volumes() -> Vec<str> needs { hemorrhage.board.Board } {
+    let out: Vec<str> = []
+    for m in hemorrhage.vitals.mounts() {
+        if m.path.starts_with("/Volumes/") && m.path.count("/") == 2 && m.device.starts_with("/dev/disk") && m.flags & 4096 != 0 && m.flags & 1048576 == 0 && m.flags & 1 == 0 { out.push(m.path.clone()) }
+    }
+    out
+}
+
+pub fn places(home: str) -> Vec<Place> needs { hemorrhage.board.Board, std.sys.Fs } {
+    let out: Vec<Place> = [Place { label: "home", path: home.clone(), insight: false }]
+    if hemorrhage.config.is_folder("$home/Library") { out.push(Place { label: "user library", path: "$home/Library", insight: false }) }
+    out.push(Place { label: "applications", path: "/Applications", insight: false })
+    out.push(Place { label: "system library", path: "/Library", insight: false })
+    for v in volumes() { out.push(Place { label: hemorrhage.rules.split_last(v).1, path: v.clone(), insight: false }) }
+    let more: Vec<(str, str)> = [
+        ("iOS backups", "Library/Application Support/MobileSync/Backup"),
+        ("old downloads, 90 days", "Downloads"),
+        ("logs", "Library/Logs"),
+        ("Homebrew cache", "Library/Caches/Homebrew"),
+        ("Xcode derived data", "Library/Developer/Xcode/DerivedData"),
+        ("Xcode simulators", "Library/Developer/CoreSimulator/Devices"),
+        ("Xcode archives", "Library/Developer/Xcode/Archives"),
+        ("Spotify cache", "Library/Application Support/Spotify/PersistentCache"),
+        ("JetBrains cache", "Library/Caches/JetBrains"),
+        ("Docker data", "Library/Containers/com.docker.docker/Data"),
+        ("pip cache", "Library/Caches/pip"),
+        ("uv cache", ".cache/uv"),
+        ("Gradle cache", ".gradle/caches"),
+        ("CocoaPods cache", "Library/Caches/CocoaPods"),
+    ]
+    for m in more { if hemorrhage.config.is_folder("$home/${m.1}") { out.push(Place { label: m.0.clone(), path: "$home/${m.1}", insight: true }) } }
+    for e in hemorrhage.kit.list("$home/Library/Group Containers") {
+        if e.name.ends_with("dev.orbstack") && hemorrhage.config.is_folder("$home/Library/Group Containers/${e.name}/data") {
+            out.push(Place { label: "OrbStack data", path: "$home/Library/Group Containers/${e.name}/data", insight: true })
+            break
+        }
+    }
+    out
+}
+
+pub fn World.find(w: World, path: str) -> Option<(u64, u64)> {
+    let i = w.trees.len()
+    while i > 0 {
+        i -= 1
+        let id = w.trees[i].find(path)
+        if id > 0 && w.trees[i].bits[id] & (hemorrhage.tree.MOUNT | hemorrhage.tree.SKIPPED) == 0 { return .Some((i, id)) }
+    }
+    .None
+}
+
+fn World.weigh(w: World, path: str) -> (u64, u64) {
+    if w.find(path) is .Some(f) { (w.trees[f.0].bytes[f.1], w.trees[f.0].bits[f.1]) } else { (0, 0) }
+}
+
+fn old_downloads(w: World, path: str, now: i64) -> u64 needs { hemorrhage.mac.Sys } {
+    let sum: u64 = 0
+    let buf: Vec<u8> = std.Vec.filled(hemorrhage.mac.BUFFER, 0u8)
+    for r in listing(w, path, mut buf, now - 90 * DAY) { sum += r.bytes }
+    sum
+}
+
+fn listing(w: World, path: str, mut buf: Vec<u8>, before: i64) -> Vec<Row> needs { hemorrhage.mac.Sys } {
+    let out: Vec<Row> = []
+    let kids: Map<str, u64> = Map.new()
+    let which: u64 = 0
+    if w.find(path) is .Some(f) {
+        which = f.0
+        for k in w.trees[f.0].first[f.1]..w.trees[f.0].first[f.1 + 1] {
+            let id = w.trees[f.0].kids[k]
+            kids.insert(w.trees[f.0].name[id].clone(), id)
+        }
+    }
+    let fd = hemorrhage.mac.open_dir(path)
+    if fd < 0 { return out }
+    let seen: std.Set<str> = std.Set.new()
+    let base = if path == "/" { "" } else { path.clone() }
+    let _ = hemorrhage.mac.each(fd, mut buf) { e, raw =>
+        let name = std.text.from_utf8_lossy(raw[0..raw.len() - 1])
+        let hidden = name.starts_with(".") && before > 0
+        if !e.broken && !hidden && (before == 0 || e.changed < before) {
+            if e.kind == hemorrhage.mac.DIR {
+                let id = kids.get(name) ?? 0
+                if id > 0 { out.push(Row { path: "$base/$name", name, bytes: w.trees[which].bytes[id], dir: true, bits: w.trees[which].bits[id] }) }
+            } else {
+                let tied = e.links > 1 || e.clones > 1
+                let key = if e.links > 1 { "l${e.ino}" } else { "c${e.clone}" }
+                let again = tied && seen.contains(key)
+                if tied { let _ = seen.insert(key) }
+                out.push(Row { path: "$base/$name", name, bytes: if again { 0 } else { e.alloc }, dir: false, link: e.kind == hemorrhage.mac.LINK })
+            }
+        }
+    }
+    let _ = hemorrhage.mac.Sys.close(fd)
+    out.sort_by { a, b => if a.bytes == b.bytes { a.name.cmp(b.name) } else { b.bytes.cmp(a.bytes) } }
+    out
+}
+
+fn overview_rows(w: World, home: str, now: i64) -> (Vec<Row>, u64) needs { hemorrhage.mac.Sys } {
+    let out: Vec<Row> = []
+    let total: u64 = 0
+    for p in w.places {
+        let (bytes, bits) = w.weigh(p.path)
+        if p.path == home {
+            let lib = w.weigh("$home/Library").0
+            bytes = if bytes > lib { bytes - lib } else { 0 }
+        }
+        if p.path == "$home/Downloads" {
+            bytes = old_downloads(w, p.path, now)
+            bits = 0
+        }
+        if !p.insight { total += bytes }
+        if bytes > 0 || bits & hemorrhage.tree.UNREAD != 0 { out.push(Row { name: p.label.clone(), path: p.path.clone(), bytes, dir: true, bits, insight: p.insight, hinted: true }) }
+    }
+    out.sort_by { a, b => if a.bytes == b.bytes { a.path.cmp(b.path) } else { b.bytes.cmp(a.bytes) } }
+    (move out, total)
+}
+
+fn World.survey(mut w: World, c: hemorrhage.kit.Ctx, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> bool needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Fs, std.tasks.Tasks } {
+    w.places = places(c.home)
+    let roots: Vec<str> = []
+    for p in w.places { if !p.insight && p.path != "${c.home}/Library" && hemorrhage.mac.ident_at(p.path).is_some() { roots.push(p.path.clone()) } }
+    let t = hemorrhage.tree.scan(c.home, roots, ["${c.home}/Library/Mobile Documents", "${c.home}/Library/CloudStorage"], c.threads, show, stage)
+    if t.stopped { return false }
+    w.trees = [move t]
+    w.surveyed = true
+    true
+}
+
+fn World.learn(mut w: World, c: hemorrhage.kit.Ctx, path: str, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> bool needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.tasks.Tasks } {
+    let t = hemorrhage.tree.scan(c.home, [path.clone()], [], c.threads, show, stage)
+    if t.stopped { return false }
+    let fresh = t.bytes[1]
+    let kept: Vec<hemorrhage.tree.Tree> = []
+    for x in std.mem.take(mut w.trees) { if x.roots.len() > 1 || x.roots[0].0 != path { kept.push(x.clone()) } }
+    for i in 0..kept.len() {
+        let id = kept[i].find(path)
+        if id > 0 && kept[i].bits[id] & (hemorrhage.tree.MOUNT | hemorrhage.tree.SKIPPED) == 0 {
+            let was = kept[i].bytes[id]
+            kept[i].shift(id, was, fresh)
+        }
+    }
+    kept.push(move t)
+    w.trees = move kept
+    true
+}
+
+fn World.forget(mut w: World, path: str) {
+    for i in 0..w.trees.len() {
+        let id = w.trees[i].find(path)
+        if id > 0 {
+            let was = w.trees[i].bytes[id]
+            w.trees[i].shift(id, was, 0)
+        }
+    }
+}
+
+fn World.lighten(mut w: World, folder: str, bytes: u64) {
+    for i in 0..w.trees.len() {
+        let id = w.trees[i].find(folder)
+        if id > 0 { w.trees[i].shift(id, bytes, 0) }
+    }
+}
+
+fn largest(w: World, path: str) -> Vec<Row> needs { hemorrhage.mac.Sys } {
+    let out: Vec<Row> = []
+    if w.find(path) is .Some(f) {
+        for x in w.trees[f.0].large {
+            if out.len() >= 20 { break }
+            if !w.trees[f.0].holds(f.1, x.dir) { continue }
+            let dir = w.trees[f.0].path(x.dir)
+            let full = if dir == "/" { "/${x.name}" } else { "$dir/${x.name}" }
+            let st = hemorrhage.mac.RawStat { words: [0; 18] }
+            if hemorrhage.mac.Sys.lstat(std.bytes.of_str(hemorrhage.mac.c_path(full)), mut st) != 0 { continue }
+            out.push(Row { name: x.name.clone(), path: full, bytes: x.bytes, dir: false })
+        }
+    }
+    out
+}
+
+fn is_leftover(name: str) -> bool {
+    let all: Vec<str> = ["node_modules", "bower_components", ".yarn", ".pnpm-store", "venv", ".venv", "virtualenv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".eggs", "htmlcov", ".ipynb_checkpoints", "vendor", ".bundle", ".gradle", "out", "build", "dist", "target", ".next", ".nuxt", ".output", ".parcel-cache", ".turbo", ".vite", ".nx", "coverage", ".coverage", ".nyc_output", ".angular", ".svelte-kit", ".astro", ".docusaurus", "DerivedData", "Pods", ".build", "Carthage", ".dart_tool", ".terraform"]
+    all.contains(name)
+}
+
+pub fn is_cleanable(path: str) -> bool needs { std.sys.Fs } {
+    for x in ["/Library/Caches/", "/Library/Logs/", "/Library/Saved Application State/", "/.Trash/", "/Library/DiagnosticReports/"] { if path.contains(x) { return false } }
+    is_leftover(hemorrhage.rules.split_last(path).1) || !hemorrhage.guard.tag_of(path).is_empty()
+}
+
+pub fn unused(opened: i64, now: i64) -> str {
+    let days = (now - opened) / DAY
+    if opened <= 0 || days < 90 { "" } else if days >= 365 { ">${days / 365}y" } else { ">${days / 30}mo" }
+}
+
+fn opened_at(path: str) -> i64 needs { hemorrhage.mac.Sys } {
+    let st = hemorrhage.mac.RawStat { words: [0; 18] }
+    if hemorrhage.mac.Sys.lstat(std.bytes.of_str(hemorrhage.mac.c_path(path)), mut st) == 0 { st.words[4] } else { 0 }
+}
+
+pub fn runtime_name(id: str) -> str {
+    let tail = hemorrhage.rules.split_last(id.replace(".SimRuntime.", "/")).1
+    let at = tail.find("-") ?? tail.len()
+    if at >= tail.len() { return tail }
+    let os = tail[0..at].clone()
+    let version = tail[at + 1..tail.len()].clone()
+    "${if os == "xrOS" { "visionOS" } else { os }} ${version.replace("-", ".")}"
+}
+
+fn name_simulators(mut rows: Vec<Row>) needs { hemorrhage.plist.Objects, std.sys.Fs } {
+    for i in 0..rows.len() {
+        if !rows[i].dir || rows[i].name.len() != 36 { continue }
+        let file = "${rows[i].path}/device.plist"
+        if !hemorrhage.config.is_file(file) { continue }
+        let d = hemorrhage.plist.load(file)
+        if hemorrhage.plist.text(hemorrhage.plist.get(d, "UDID")) != rows[i].name { continue }
+        let name = hemorrhage.plist.text(hemorrhage.plist.get(d, "name"))
+        if name.is_empty() { continue }
+        rows[i].name = "$name, ${runtime_name(hemorrhage.plist.text(hemorrhage.plist.get(d, "runtime")))}, ${rows[i].name[0..8]}"
+    }
+}
+
+fn fill(mut p: Page, w: World, c: hemorrhage.kit.Ctx) needs { hemorrhage.mac.Sys, hemorrhage.plist.Objects, std.sys.Fs } {
+    if p.path.is_empty() {
+        let (rows, total) = overview_rows(w, c.home, c.now)
+        p.rows = move rows
+        p.total = total
+    } else if p.large {
+        p.rows = largest(w, p.path)
+        p.total = w.weigh(p.path).0
+    } else {
+        let buf: Vec<u8> = std.Vec.filled(hemorrhage.mac.BUFFER, 0u8)
+        let rows: Vec<Row> = []
+        for r in listing(w, p.path, mut buf, 0) { if r.bytes > 0 || r.bits != 0 { rows.push(r.clone()) } }
+        if p.path.ends_with("/Library/Developer/CoreSimulator/Devices") { name_simulators(mut rows) }
+        p.rows = move rows
+        p.total = w.weigh(p.path).0
+    }
+    let sum: u64 = 0
+    if !p.path.is_empty() && !p.large {
+        for r in p.rows { sum += r.bytes }
+        p.total = std.num.max(p.total, sum)
+    }
+}
+
+pub fn Page.shown(p: Page, home: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let want = hemorrhage.pick.lower(p.query)
+    for i in 0..p.rows.len() {
+        if want.is_empty() || hemorrhage.pick.lower(p.rows[i].name).contains(want) || hemorrhage.pick.lower(hemorrhage.view.short(home, p.rows[i].path)).contains(want) { out.push(i) }
+    }
+    out
+}
+
+fn picked(p: Page, seen: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in seen { if p.on.contains(p.rows[i].path) { out.push(i) } }
+    if out.len() == 0 && p.at < seen.len() { out.push(seen[p.at]) }
+    out
+}
+
+fn percent(part: u64, all: u64) -> str {
+    if all == 0 { return "0.0%" }
+    let x = std.num.min(part.to_f64() * 100.0 / all.to_f64(), 100.0)
+    if part > 0 && x < 0.1 { "<0.1%" } else { "${hemorrhage.vitals.fixed(x, 1)}%" }
+}
+
+pub fn room_of(size: hemorrhage.term.Size) -> u64 { if size.rows < 11 || size.cols < 30 { 0 } else { std.num.min(size.rows - 8, 60) } }
+
+fn keys(l: hemorrhage.screen.Look, p: Page, first: bool, width: u64) -> str {
+    let end = if first { "q quit" } else { "← back  q quit" }
+    let all: Vec<str> = if p.path.is_empty() {
+        ["↑↓  enter open  r again  o Finder  f show  c copy path  $end", "↑↓  enter open  r again  $end", "↑↓  enter  q quit"]
+    } else if !p.query.is_empty() {
+        ["↑↓  space tick  enter open  / edit  delete trash  esc clear  q quit", "↑↓  space  / edit  delete  esc clear", "↑↓  esc  q"]
+    } else if p.large {
+        ["↑↓  space tick  / filter  r again  p open  f show  c copy path  delete trash  $end", "↑↓  space tick  / filter  delete trash  $end", "↑↓  space  delete  $end", "↑↓  ←  q"]
+    } else {
+        ["↑↓  space tick  enter open  / filter  t largest  r again  f show  c copy path  delete trash  $end", "↑↓  space tick  enter open  / filter  t largest  delete trash  $end", "↑↓  space  enter  /  t largest  delete  $end", "↑↓  space  enter  t  delete  ←  q", "↑↓  enter  ←  q"]
+    }
+    for a in all { if hemorrhage.screen.cells(a) + 3 < width { return l.gray(a) } }
+    l.gray("q quit")
+}
+
+fn weight(r: Row) -> str {
+    if r.bits & hemorrhage.tree.UNREAD != 0 { return if r.bytes == 0 { "unknown" } else { "${hemorrhage.view.size(r.bytes)}+" } }
+    if r.bits & hemorrhage.tree.MOUNT != 0 { return "other disk" }
+    if r.bits & hemorrhage.tree.SKIPPED != 0 { return "not scanned" }
+    hemorrhage.view.size(r.bytes)
+}
+
+fn line(l: hemorrhage.screen.Look, p: Page, r: Row, here: bool, most: u64, home: str, width: u64) -> str {
+    let bar: u64 = if width >= 100 { 16 } else if width >= 70 { 10 } else { 0 }
+    let share = width >= 50 && !p.large
+    let hints = width >= 60 && !p.path.is_empty()
+    let mark = if p.path.is_empty() { "" } else if p.on.contains(r.path) { "${l.red("●")} " } else { "${l.gray("○")} " }
+    let used = 2 + (if p.path.is_empty() { 0u64 } else { 2 }) + (if bar > 0 { bar + 2 } else { 0 }) + (if share { 8u64 } else { 0 }) + 12 + (if hints { 10u64 } else { 0 }) + 2
+    let room = std.num.max(width.to_i64() - used.to_i64(), 8).to_u64()
+    let text = if p.large { hemorrhage.view.short(home, r.path) } else if p.path.is_empty() { r.name.clone() } else { "${hemorrhage.journal.escape(r.name)}${if r.dir { "/" } else if r.link { " →" } else { "" }}" }
+    let wide = std.num.min(room, 64)
+    let name = hemorrhage.screen.pad(hemorrhage.screen.middle(text, wide), wide)
+    let part = if most == 0 { 0.0 } else { r.bytes.to_f64() / most.to_f64() }
+    let hot = !p.large && p.total > 0 && r.bytes * 2 >= p.total
+    let out = "${if here { l.red("➤") } else { " " }} $mark"
+    if bar > 0 { out.push("${l.blood(part, part, bar)}  ") }
+    if share {
+        let text = hemorrhage.screen.before(percent(r.bytes, p.total), 6)
+        out.push("${if hot { l.red(text) } else { l.gray(text) }}  ")
+    }
+    out.push(if here { l.bold(name) } else { name })
+    out.push(hemorrhage.screen.before(weight(r), 12))
+    if hints && !r.hint.is_empty() { out.push("  ${l.gray(r.hint)}") }
+    out
+}
+
+fn hint_all(mut p: Page, seen: Vec<u64>, from: u64, to: u64, now: i64) needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    for k in from..to {
+        let i = seen[k]
+        if p.rows[i].hinted { continue }
+        p.rows[i].hinted = true
+        p.rows[i].hint = if p.rows[i].dir { if is_cleanable(p.rows[i].path) { "leftover" } else { "" } } else { unused(opened_at(p.rows[i].path), now) }
+    }
+}
+
+fn draw(l: hemorrhage.screen.Look, mut p: Page, c: hemorrhage.kit.Ctx, first: bool, size: hemorrhage.term.Size, typing: bool) needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    let f = hemorrhage.term.Frame.new(l.color)
+    let page = room_of(size)
+    if page == 0 {
+        f.line(hemorrhage.screen.clip("needs 30 columns, 11 rows", size.cols - 1))
+        f.last("q quit")
+        f.show()
+        return
+    }
+    let seen = p.shown(c.home)
+    if p.at >= seen.len() { p.at = if seen.len() > 0 { seen.len() - 1 } else { 0 } }
+    if p.at < p.top { p.top = p.at }
+    if p.at >= p.top + page { p.top = p.at - page + 1 }
+    if p.top + page > seen.len() { p.top = if seen.len() > page { seen.len() - page } else { 0 } }
+    let end = std.num.min(p.top + page, seen.len())
+    hint_all(mut p, seen, p.top, end, c.now)
+    let most: u64 = 0
+    for i in seen { most = std.num.max(most, p.rows[i].bytes) }
+    let count = if seen.len() > page { "  ${p.at + 1}/${seen.len()}" } else { "" }
+    let title = if p.path.is_empty() { "analyze" } else if p.large { "largest files" } else { "analyze" }
+    let where = if p.path.is_empty() { "" } else { "  ${hemorrhage.screen.middle(hemorrhage.view.short(c.home, if p.path == c.home { "${c.home}/" } else { p.path.clone() }), std.num.max(size.cols.to_i64() - 28, 8).to_u64())}" }
+    f.line("")
+    f.line("  ${l.head(title)}$where${l.gray(count)}")
+    let sum: u64 = 0
+    for i in seen { if p.on.contains(p.rows[i].path) { sum += p.rows[i].bytes } }
+    let facts: Vec<str> = []
+    if !p.note.is_empty() { facts.push(p.note.clone()) } else if p.on.len() > 0 { facts.push("${p.on.len()} selected, ${hemorrhage.view.size(sum)}") }
+    if p.path.is_empty() {
+        facts.push("${hemorrhage.view.size(hemorrhage.mac.free_space("/"))} free")
+        if p.snaps > 0 { facts.push("${hemorrhage.view.count(p.snaps, "local snapshot", "local snapshots")} not listed") }
+    }
+    f.line("  ${l.stamp(hemorrhage.view.size(p.total))}${if l.color { " " } else { "  " }}${l.gray(hemorrhage.screen.clip(std.text.join(facts, ", "), size.cols - 15))}")
+    f.line("")
+    if seen.len() == 0 { f.line("  ${l.gray(if !p.query.is_empty() { "nothing matches" } else if p.large { "no large files here" } else { "nothing here" })}") }
+    for k in p.top..end { f.line(line(l, p, p.rows[seen[k]], k == p.at, most, c.home, size.cols)) }
+    f.line("")
+    f.line(if p.at < seen.len() { "  ${l.gray("path")}  ${hemorrhage.screen.middle(hemorrhage.view.short(c.home, p.rows[seen[p.at]].path), size.cols - 9)}" } else { "" })
+    f.last("  ${if typing { "filter ${hemorrhage.screen.clip(p.query, size.cols - 12)}${l.red("▌")}" } else { keys(l, p, first, size.cols) }}")
+    f.show()
+}
+
+fn type_query(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, mut p: Page, c: hemorrhage.kit.Ctx) -> bool needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    let raw = std.bytes.of_str(p.query)
+    p.on = []
+    loop {
+        p.query = std.text.from_utf8(raw) ?? p.query.clone()
+        draw(l, mut p, c, false, hemorrhage.term.size(), true)
+        match t.key(1000) {
+            .Enter => return true,
+            .Quit => {
+                if t.last == 3 { return false }
+                p.query = ""
+                p.at = 0
+                return true
+            }
+            .Delete => {
+                while raw.len() > 0 {
+                    let last = raw[raw.len() - 1]
+                    raw.truncate(raw.len() - 1)
+                    if last < 128 || last >= 192 { break }
+                }
+                p.at = 0
+            }
+            .Space => raw.push(32),
+            .Char { c: b } => {
+                raw.push(b)
+                p.at = 0
+            }
+            _ => (),
+        }
+    }
+}
+
+fn has_word(low: str, all: Vec<str>) -> bool {
+    for x in all { if low.contains(x) { return true } }
+    false
+}
+
+fn is_socket_folder(name: str) -> bool {
+    if name == ".x11-unix" || name.starts_with("com.apple.launchd.") { return true }
+    if name.starts_with("tmux-") && name.len() > 5 {
+        for b in std.bytes.of_str(name[5..name.len()]) { if b < '0' || b > '9' { return false } }
+        return true
+    }
+    name.starts_with("ssh-") && (name.len() == 14 || name.len() == 16)
+}
+
+pub fn refuses(home: str, path: str) -> bool needs { std.sys.Fs } {
+    if !path.starts_with("/") || path.contains("\0") || path.contains("//") || "$path/".contains("/../") || "$path/".contains("/./") { return true }
+    let low = hemorrhage.pick.lower(path)
+    let h = hemorrhage.pick.lower(home)
+    let exact: Vec<str> = ["/", "/applications", "/applications/finder.app", "/applications/safari.app", "/library", "/system", "/users", "/volumes", "/network", "/cores", "/dev", "/etc", "/home", "/net", "/tmp", "/var", "/private", "/private/etc", "/private/tmp", "/private/var", "/private/var/audit", "/private/var/db", "/private/var/root", "/private/var/tmp", "/private/var/folders", "/bin", "/sbin", "/usr", "/opt", "/opt/homebrew"]
+    if exact.contains(low) { return true }
+    let up = hemorrhage.rules.split_last(low).0
+    if up == "/users" || up == "/library" || up == "$h/library" || up == "/volumes" { return true }
+    for x in ["/system", "/bin", "/sbin", "/usr", "/private/etc", "/private/var/audit", "/private/var/db", "/private/var/root", "/library/apple", "/library/extensions", "/library/keychains", "/applications/finder.app", "/applications/safari.app", "/dev"] { if hemorrhage.procs.within(x, low) { return true } }
+    for x in ["", "/library", "/documents", "/desktop", "/downloads", "/pictures", "/movies", "/music"] { if low == "$h$x" { return true } }
+    if hemorrhage.procs.within(low, h) { return true }
+    let kept: Vec<str> = ["$home/Library/Containers/com.docker.docker", "$home/.orbstack"]
+    for e in hemorrhage.kit.list("$home/Library/Group Containers") { if hemorrhage.pick.lower(e.name).ends_with("dev.orbstack") { kept.push("$home/Library/Group Containers/${e.name}") } }
+    for k in kept {
+        let low_kept = hemorrhage.pick.lower(k)
+        if hemorrhage.procs.within(low_kept, low) || (hemorrhage.procs.within(low, low_kept) && hemorrhage.config.exists(k)) { return true }
+    }
+    let cloud = "$h/library/mobile documents"
+    if low == cloud || hemorrhage.procs.within(low, cloud) { return true }
+    if hemorrhage.procs.within(cloud, low) && hemorrhage.config.is_folder(path) {
+        let deep = low[cloud.len()..low.len()].count("/")
+        if deep == 1 || (deep == 2 && low.ends_with("/documents")) { return true }
+    }
+    for root in ["/private/var/folders", "/var/folders"] {
+        if hemorrhage.procs.within(root, low) {
+            if low[root.len()..low.len()].count("/") <= 3 { return true }
+            if has_word(low, ["com.crowdstrike.", "com.sentinelone.", "com.sentinel-labs.", "com.eset.", "com.jamf.", "com.jamfsoftware.", "com.paloaltonetworks.", "com.cisco.anyconnect", "com.cisco.secureclient", "com.alibaba.security."]) { return true }
+        }
+    }
+    for root in ["/tmp", "/private/tmp"] {
+        if hemorrhage.procs.within(root, low) && low.len() > root.len() {
+            if is_socket_folder(hemorrhage.shield.part_after(low, "$root/")) { return true }
+        }
+    }
+    if low.starts_with("/tmp/") || low.starts_with("/private/tmp/") || low.starts_with("/private/var/folders/") || low.starts_with("/var/folders/") {
+        if hemorrhage.kit.stat(path) is .Some(st) { if st.kind == std.sys.FileKind.Other { return true } }
+        if hemorrhage.config.is_folder(path) { for e in hemorrhage.kit.list(path) { if e.kind == std.sys.FileKind.Other { return true } } }
+    }
+    false
+}
+
+pub fn is_kept(home: str, path: str) -> bool needs { std.sys.Fs } {
+    if refuses(home, path) { return true }
+    let (dir, name) = hemorrhage.rules.split_last(path)
+    let real = std.sys.Fs.resolve(if dir.is_empty() { "/" } else { dir }) catch { std.sys.IoError { .. } => return true }
+    refuses(home, if real == "/" { "/$name" } else { "$real/$name" })
+}
+
+fn toss(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, mut p: Page, mut w: World, c: hemorrhage.kit.Ctx) needs { hemorrhage.mac.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let chosen: Vec<Row> = []
+    for i in picked(p, p.shown(c.home)) {
+        if p.rows[i].bits & hemorrhage.tree.UNREAD != 0 && p.rows[i].bytes == 0 {
+            p.note = "${p.rows[i].name} couldn't be read"
+            return
+        }
+        if is_kept(c.home, p.rows[i].path) {
+            p.note = "${p.rows[i].name} is protected"
+            return
+        }
+        chosen.push(p.rows[i].clone())
+    }
+    if chosen.len() == 0 { return }
+    let sum: u64 = 0
+    let lines: Vec<str> = []
+    let app = ""
+    for r in chosen {
+        sum += r.bytes
+        lines.push(hemorrhage.view.short(c.home, r.path))
+        if r.dir && hemorrhage.pick.lower(r.name).ends_with(".app") { app = r.name[0..r.name.len() - 4].clone() }
+    }
+    if !app.is_empty() {
+        lines.push("")
+        lines.push("only the app goes. hemorrhage uninstall also takes its files.")
+    }
+    if !hemorrhage.pick.ask(l, mut t, "move to trash", false, lines, "move ${hemorrhage.view.count(chosen.len(), "item", "items")}, ${l.stamp(hemorrhage.view.size(sum))}", true) { return }
+    hemorrhage.screen.wait(l, "moving to trash", hemorrhage.view.count(chosen.len(), "item", "items"))
+    chosen.sort_by { a, b => b.path.count("/").cmp(a.path.count("/")) }
+    let log = hemorrhage.journal.plain(c.home, "analyze")
+    let done: u64 = 0
+    let freed: u64 = 0
+    let failed = ""
+    for r in chosen {
+        let gone = !hemorrhage.config.exists(r.path)
+        if !gone && !is_kept(c.home, r.path) { gone = hemorrhage.trash.send(c.home, c.real, r.path) }
+        log.audit("trash", r.bytes, if gone { "ok" } else { "error" }, r.path)
+        log.row(if gone { "TRASHED" } else { "FAILED" }, r.path, if gone { hemorrhage.view.size(r.bytes) } else { "couldn't move it to the Trash" })
+        if !gone {
+            failed = r.name.clone()
+            continue
+        }
+        done += 1
+        freed += r.bytes
+        if r.dir { w.forget(r.path) } else { w.lighten(hemorrhage.rules.split_last(r.path).0, r.bytes) }
+    }
+    log.save(done, freed)
+    p.on = []
+    p.note = if failed.is_empty() { "moved ${hemorrhage.view.count(done, "item", "items")} to the Trash, ${hemorrhage.view.size(freed)}" } else if done > 0 { "moved ${hemorrhage.view.count(done, "item", "items")}, couldn't move $failed" } else { "couldn't move $failed" }
+}
+
+fn hand_off(mut p: Page, c: hemorrhage.kit.Ctx, k: u8) needs { std.sys.Process } {
+    let seen = p.shown(c.home)
+    let some = picked(p, seen)
+    if some.len() == 0 { return }
+    let paths: Vec<str> = []
+    for i in some { paths.push(p.rows[i].path.clone()) }
+    if k == 'p' {
+        if p.rows[seen[p.at]].dir { return }
+        paths = [p.rows[seen[p.at]].path.clone()]
+    }
+    if k == 'c' {
+        let ok = c.real && hemorrhage.tool.run(["/usr/bin/osascript", "-e", "on run a", "-e", "set the clipboard to (item 1 of a)", "-e", "end run", std.text.join(paths, "\n")], "/", 10).code == 0
+        p.note = if ok { "copied" } else { "couldn't copy" }
+        return
+    }
+    if paths.len() > 20 {
+        p.note = "pick 20 or fewer to open"
+        return
+    }
+    if !c.real { return }
+    for x in paths { let _ = hemorrhage.tool.run(if k == 'f' { ["/usr/bin/open", "-R", x.clone()] } else { ["/usr/bin/open", x.clone()] }, "/", 10) }
+}
+
+pub fn count_snapshots(text: str) -> u64 {
+    let n: u64 = 0
+    for raw in text.split("\n") {
+        let x = raw.trim()
+        if !x.contains(".") || x.contains(" ") || x.contains(":") { continue }
+        if x.starts_with("com.apple.TimeMachine.") || !x.starts_with("com.apple.") { n += 1 }
+    }
+    n
+}
+
+fn enter(mut p: Page, mut w: World, c: hemorrhage.kit.Ctx, path: str, again: bool, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> bool needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if path.is_empty() {
+        if again || !w.surveyed {
+            let snaps = if c.real { count_snapshots(hemorrhage.tool.run(["/usr/bin/tmutil", "listlocalsnapshots", "/"], "/", 3).out) } else { 0 }
+            if !w.survey(c, show, stage) { return false }
+            p.snaps = snaps
+        }
+    } else if again || w.find(path).is_none() {
+        if hemorrhage.mac.ident_at(path).is_none() {
+            p.note = "can't open ${hemorrhage.rules.split_last(path).1}"
+            return false
+        }
+        if !w.learn(c, path, show, stage) {
+            p.note = "stopped"
+            return false
+        }
+    }
+    p.path = path.clone()
+    p.query = ""
+    p.on = []
+    p.note = ""
+    fill(mut p, w, c)
+    true
+}
+
+pub fn explore(c: hemorrhage.kit.Ctx, start: str, mut t: hemorrhage.term.Term, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> hemorrhage.kit.Ending needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let l = c.look
+    let show: Option<hemorrhage.screen.Look> = if std.tasks.Tasks.width() > 1 { .Some(l) } else { .None }
+    let w = World { trees: [], places: [], back: [], surveyed: false }
+    let p = Page { path: start.clone(), rows: [], total: 0 }
+    if !enter(mut p, mut w, c, start, true, show, stage) { return .Left { note: if p.note.is_empty() { "stopped." } else { "${p.note}." } } }
+    let was = (0u64, 0u64)
+    let dirty = true
+    t.drain()
+    loop {
+        let size = hemorrhage.term.size()
+        let first = w.back.len() == 0 && p.path.is_empty()
+        if dirty || was.0 != size.rows || was.1 != size.cols {
+            draw(l, mut p, c, first, size, false)
+            was = (size.rows, size.cols)
+            dirty = false
+        }
+        let raw = t.key(250)
+        if raw == hemorrhage.term.Key.None { continue }
+        dirty = true
+        let last = t.last
+        let k = hemorrhage.term.menu_key(raw)
+        let seen = p.shown(c.home)
+        let half = std.num.max(room_of(size) / 2, 1)
+        let back = false
+        p.note = ""
+        match k {
+            .Up => p.at = if p.at > 0 { p.at - 1 } else { 0 },
+            .Down => p.at = std.num.min(p.at + 1, if seen.len() > 0 { seen.len() - 1 } else { 0 }),
+            .Top => p.at = 0,
+            .Bottom => p.at = if seen.len() > 0 { seen.len() - 1 } else { 0 },
+            .Left => {
+                if last == '~' { p.at = if p.at > half { p.at - half } else { 0 } } else { back = true }
+            }
+            .Quit => {
+                if last != 27 { return .Left { note: "" } }
+                if p.on.len() > 0 {
+                    p.on = []
+                } else if !p.query.is_empty() {
+                    p.query = ""
+                    p.at = 0
+                } else {
+                    back = true
+                }
+            }
+            .Space => {
+                if !p.path.is_empty() && p.at < seen.len() {
+                    let path = p.rows[seen[p.at]].path.clone()
+                    if p.on.contains(path) {
+                        let kept: Vec<str> = []
+                        for x in p.on { if x != path { kept.push(x.clone()) } }
+                        p.on = move kept
+                    } else {
+                        p.on.push(path)
+                    }
+                }
+            }
+            .Delete => {
+                if !p.path.is_empty() {
+                    toss(l, mut t, mut p, mut w, c)
+                    fill(mut p, w, c)
+                }
+            }
+            .Other => (),
+            _ => {
+                let open = k == hemorrhage.term.Key.Enter || (k == hemorrhage.term.Key.Right && last != '~')
+                if k == hemorrhage.term.Key.Right && last == '~' { p.at = std.num.min(p.at + half, if seen.len() > 0 { seen.len() - 1 } else { 0 }) }
+                if open || ((last == 'o' || last == 'O') && p.path.is_empty()) {
+                    if p.at < seen.len() && p.rows[seen[p.at]].dir {
+                        let to = p.rows[seen[p.at]].path.clone()
+                        let mark = Mark { path: p.path.clone(), at: seen[p.at], top: p.top }
+                        if enter(mut p, mut w, c, to, false, show, stage) {
+                            w.back.push(move mark)
+                            p.at = 0
+                            p.top = 0
+                        }
+                    }
+                } else if last == 'r' || last == 'R' {
+                    let to = p.path.clone()
+                    let large = p.large
+                    let _ = enter(mut p, mut w, c, to, true, show, stage)
+                    if large { p.at = 0 }
+                } else if (last == 't' || last == 'T') && !p.path.is_empty() {
+                    p.large = !p.large
+                    p.on = []
+                    p.query = ""
+                    p.at = 0
+                    p.top = 0
+                    fill(mut p, w, c)
+                } else if last == '/' && !p.path.is_empty() && p.rows.len() > 0 {
+                    if !type_query(l, mut t, mut p, c) { return .Left { note: "" } }
+                } else if last == 'o' || last == 'O' {
+                    hand_off(mut p, c, 'o')
+                } else if last == 'f' || last == 'F' {
+                    hand_off(mut p, c, 'f')
+                } else if last == 'c' || last == 'C' {
+                    hand_off(mut p, c, 'c')
+                } else if (last == 'p' || last == 'P') && !p.path.is_empty() {
+                    hand_off(mut p, c, 'p')
+                }
+            }
+        }
+        if !back { continue }
+        if p.large {
+            p.large = false
+            p.on = []
+            p.query = ""
+            p.at = 0
+            p.top = 0
+            fill(mut p, w, c)
+        } else if w.back.len() > 0 {
+            let m = w.back.pop() ?? Mark { path: "", at: 0, top: 0 }
+            if enter(mut p, mut w, c, m.path, false, show, stage) {
+                p.at = m.at
+                p.top = m.top
+            }
+        } else if !p.path.is_empty() {
+            if enter(mut p, mut w, c, "", false, show, stage) {
+                p.at = 0
+                p.top = 0
+            }
+        } else {
+            return .Left { note: "" }
+        }
+    }
+}
+
+fn state(bits: u64, bytes: u64) -> str { if bits & hemorrhage.tree.UNREAD == 0 { "complete" } else if bytes > 0 { "partial" } else { "unavailable" } }
+
+fn quote(s: str) -> str { std.json.encode(s) }
+
+fn object(fields: Vec<str>, pad: str, tight: bool) -> str { if tight { "{${std.text.join(fields, ",")}}" } else { "{\n$pad  ${std.text.join(fields, ",\n$pad  ")}\n$pad}" } }
+
+fn array(all: Vec<str>, tight: bool) -> str { if all.len() == 0 { "[]" } else if tight { "[${std.text.join(all, ",")}]" } else { "[\n    ${std.text.join(all, ",\n    ")}\n  ]" } }
+
+fn field(name: str, value: str, tight: bool) -> str { if tight { "\"$name\":$value" } else { "\"$name\": $value" } }
+
+fn as_json(w: World, c: hemorrhage.kit.Ctx, path: str, took: u64, tight: bool) -> str needs { hemorrhage.mac.Sys, std.sys.Fs, std.sys.Clock } {
+    let whole = path.is_empty()
+    let rows: Vec<Row> = []
+    let total: u64 = 0
+    let bits: u64 = 0
+    let files: u64 = 0
+    if whole {
+        let got = overview_rows(w, c.home, c.now)
+        rows = move got.0
+        total = got.1
+        for r in rows { bits |= r.bits }
+    } else {
+        let buf: Vec<u8> = std.Vec.filled(hemorrhage.mac.BUFFER, 0u8)
+        rows = listing(w, path, mut buf, 0)
+        if w.find(path) is .Some(f) {
+            total = w.trees[f.0].bytes[f.1]
+            bits = w.trees[f.0].bits[f.1]
+            files = w.trees[f.0].files[f.1]
+        }
+    }
+    let entries: Vec<str> = []
+    for r in rows {
+        let x: Vec<str> = [field("scan_status", quote(state(r.bits, r.bytes)), tight), field("name", quote(if r.link { "${r.name} →" } else { r.name.clone() }), tight), field("path", quote(r.path), tight), field("size", "${r.bytes}", tight), field("is_dir", if r.dir { "true" } else { "false" }, tight)]
+        if r.insight { x.push(field("insight", "true", tight)) }
+        if r.dir && !whole && is_cleanable(r.path) { x.push(field("cleanable", "true", tight)) }
+        if !r.dir {
+            let at = opened_at(r.path)
+            if at > 0 { x.push(field("last_access", quote(utc(at)), tight)) }
+        }
+        entries.push(object(x, "    ", tight))
+    }
+    let out: Vec<str> = [field("scan_status", quote(state(bits, total)), tight), field("path", quote(if whole { "/" } else { path.clone() }), tight), field("overview", if whole { "true" } else { "false" }, tight), field("entries", array(entries, tight), tight)]
+    if !whole {
+        let big: Vec<str> = []
+        for r in largest(w, path) { big.push(object([field("name", quote(r.name), tight), field("path", quote(r.path), tight), field("size", "${r.bytes}", tight)], "    ", tight)) }
+        if big.len() > 0 { out.push(field("large_files", array(big, tight), tight)) }
+    }
+    out.push(field("total_size", "$total", tight))
+    if files > 0 { out.push(field("total_files", "$files", tight)) }
+    out.push(field("duration_ms", "$took", tight))
+    object(out, "", tight)
+}
+
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn utc(at: i64) -> str {
+    let d = std.time.at_offset(std.time.Timestamp { ns: at * 1000000000 }, 0)
+    "${d.date.year}-${two(d.date.month.to_i64())}-${two(d.date.day.to_i64())}T${two(d.time.hour.to_i64())}:${two(d.time.minute.to_i64())}:${two(d.time.second.to_i64())}Z"
+}
+
+pub fn print(c: hemorrhage.kit.Ctx, paths: Vec<str>, json: bool, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> u8 needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let code: u8 = 0
+    let all: Vec<str> = if paths.len() == 0 { [""] } else { paths.clone() }
+    let tight = all.len() > 1
+    for given in all {
+        let start = std.perf.now_ns()
+        let w = World { trees: [], places: [], back: [], surveyed: false }
+        let path = if given.is_empty() { "" } else { std.sys.Fs.resolve(given) catch { std.sys.IoError { .. } => "-" } }
+        let ok = if path.is_empty() { w.survey(c, .None, stage) } else { path != "-" && hemorrhage.mac.ident_at(path).is_some() && w.learn(c, path, .None, stage) }
+        if !ok {
+            let why = if path != "-" && !hemorrhage.config.is_folder(path) { "not a folder" } else { "can't open it" }
+            code = 1
+            if tight { hemorrhage.kit.say("{\"path\":${quote(given)},\"error\":${quote(why)}}\n") } else { hemorrhage.kit.complain("$given: $why.") }
+            continue
+        }
+        if json {
+            hemorrhage.kit.say("${as_json(w, c, path, (std.perf.now_ns() - start) / 1000000, tight)}\n")
+            continue
+        }
+        let buf: Vec<u8> = std.Vec.filled(hemorrhage.mac.BUFFER, 0u8)
+        let rows = if path.is_empty() { overview_rows(w, c.home, c.now).0 } else { listing(w, path, mut buf, 0) }
+        let shown: u64 = 0
+        for r in rows {
+            if shown == 30 || (r.bytes == 0 && r.bits == 0) { break }
+            shown += 1
+            hemorrhage.kit.say("${hemorrhage.view.right(weight(r), 11)}  ${if path.is_empty() { hemorrhage.screen.pad(r.name, 24) } else { "" }}${hemorrhage.view.short(c.home, r.path)}\n")
+        }
+    }
+    code
+}

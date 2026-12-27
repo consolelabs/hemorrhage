@@ -1,0 +1,86 @@
+namespace hemorrhage.metal
+
+@repr(C)
+pub struct Region { x: u64, y: u64, z: u64, w: u64, h: u64, d: u64 }
+
+pub shareable extern service Metal {
+    fn device() -> u64 = "MTLCreateSystemDefaultDevice"
+    fn sel(@ptr name: [u8]) -> u64 = "sel_registerName"
+    fn class(@ptr name: [u8]) -> u64 = "objc_getClass"
+    fn push() -> u64 = "objc_autoreleasePoolPush"
+    fn pop(pool: u64) = "objc_autoreleasePoolPop"
+    fn send(o: u64, s: u64) -> u64 = "objc_msgSend"
+    fn send1(o: u64, s: u64, a: u64) -> u64 = "objc_msgSend"
+    fn send2(o: u64, s: u64, a: u64, b: u64) -> u64 = "objc_msgSend"
+    fn send3(o: u64, s: u64, a: u64, b: u64, c: u64) -> u64 = "objc_msgSend"
+    fn send4(o: u64, s: u64, a: u64, b: u64, c: u64, d: u64) -> u64 = "objc_msgSend"
+    fn text(o: u64, s: u64, @ptr a: [u8]) -> u64 = "objc_msgSend"
+    fn bytes(o: u64, s: u64, @ptr a: [u8], n: u64, at: u64) -> u64 = "objc_msgSend"
+    fn read(o: u64, s: u64, @ptr mut a: [u8], row: u64, from: Region, level: u64) -> u64 = "objc_msgSend"
+}
+
+fn c(s: str) -> str {
+    let out = s.clone()
+    out.push("\0")
+    out
+}
+fn sel(s: str) -> u64 needs { Metal } { Metal.sel(std.bytes.of_str(c(s))) }
+fn class(s: str) -> u64 needs { Metal } { Metal.class(std.bytes.of_str(c(s))) }
+fn ns(s: str) -> u64 needs { Metal } { Metal.text(class("NSString"), sel("stringWithUTF8String:"), std.bytes.of_str(c(s))) }
+fn do0(o: u64, s: str) -> u64 needs { Metal } { Metal.send(o, sel(s)) }
+fn do1(o: u64, s: str, a: u64) -> u64 needs { Metal } { Metal.send1(o, sel(s), a) }
+
+@derive(Copy)
+pub struct Gpu { queue: u64, pipe: u64, target: u64, device: u64, w: u64, h: u64 }
+
+pub fn open(msl: str) -> Option<Gpu> needs { Metal } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let device = Metal.device()
+    if device == 0 { return .None }
+    let options = do0(class("MTLCompileOptions"), "new")
+    let lib = Metal.send3(device, sel("newLibraryWithSource:options:error:"), ns(msl), options, 0)
+    if lib == 0 { return .None }
+    let vs = do1(lib, "newFunctionWithName:", ns("shader_vs"))
+    let fs = do1(lib, "newFunctionWithName:", ns("shader_fs"))
+    let d = do0(class("MTLRenderPipelineDescriptor"), "new")
+    let _ = do1(d, "setVertexFunction:", vs)
+    let _ = do1(d, "setFragmentFunction:", fs)
+    let _ = do1(do1(do0(d, "colorAttachments"), "objectAtIndexedSubscript:", 0), "setPixelFormat:", 70)
+    let pipe = Metal.send2(device, sel("newRenderPipelineStateWithDescriptor:error:"), d, 0)
+    if pipe == 0 { return .None }
+    .Some(Gpu { queue: do0(device, "newCommandQueue"), pipe, target: 0, device, w: 0, h: 0 })
+}
+
+pub fn Gpu.draw(mut g: Gpu, w: u64, h: u64, frame: [u8], params: [u8], mut out: Vec<u8>) -> bool needs { Metal } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    if g.w != w || g.h != h {
+        if g.target != 0 { let _ = do0(g.target, "release") }
+        let d = Metal.send4(class("MTLTextureDescriptor"), sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 70, w, h, 0)
+        let _ = do1(d, "setUsage:", 4)
+        let _ = do1(d, "setStorageMode:", 0)
+        g.target = do1(g.device, "newTextureWithDescriptor:", d)
+        if g.target == 0 { return false }
+        g.w = w
+        g.h = h
+        out.clear()
+        while out.len() < w * h * 4 { out.push(0) }
+    }
+    let buf = do0(g.queue, "commandBuffer")
+    let pass = do0(class("MTLRenderPassDescriptor"), "renderPassDescriptor")
+    let slot = do1(do0(pass, "colorAttachments"), "objectAtIndexedSubscript:", 0)
+    let _ = do1(slot, "setTexture:", g.target)
+    let _ = do1(slot, "setLoadAction:", 0)
+    let _ = do1(slot, "setStoreAction:", 1)
+    let e = do1(buf, "renderCommandEncoderWithDescriptor:", pass)
+    let _ = do1(e, "setRenderPipelineState:", g.pipe)
+    let _ = Metal.bytes(e, sel("setFragmentBytes:length:atIndex:"), frame, frame.len(), 0)
+    let _ = Metal.bytes(e, sel("setFragmentBytes:length:atIndex:"), params, params.len(), 1)
+    let _ = Metal.send3(e, sel("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 3)
+    let _ = do0(e, "endEncoding")
+    let _ = do0(buf, "commit")
+    let _ = do0(buf, "waitUntilCompleted")
+    let _ = Metal.read(g.target, sel("getBytes:bytesPerRow:fromRegion:mipmapLevel:"), mut out, w * 4, Region { x: 0, y: 0, z: 0, w, h, d: 1 }, 0)
+    do0(buf, "status") == 4
+}

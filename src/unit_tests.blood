@@ -1,0 +1,558 @@
+namespace hemorrhage.unit
+
+test "sizes read like Mole" {
+    assert hemorrhage.view.size(0) == "0B"
+    assert hemorrhage.view.size(90_400) == "90KB"
+    assert hemorrhage.view.size(1_549_000) == "1.5MB"
+    assert hemorrhage.view.size(999_960_000) == "1.00GB"
+    assert hemorrhage.view.size(4_204_000_000) == "4.20GB"
+    assert hemorrhage.view.size(221_625_590_083) == "221.63GB"
+    assert hemorrhage.view.grouped(3167028) == "3,167,028"
+}
+
+test "ages" {
+    assert hemorrhage.view.age(1000, 900) == "<1d"
+    assert hemorrhage.view.age(0, 86400 * 29) == "29d"
+    assert hemorrhage.view.age(0, 86400 * 59) == "1mo"
+    assert hemorrhage.view.age(0, 86400 * 90) == "3mo"
+    assert hemorrhage.view.age(0, 86400 * 800) == "2y"
+}
+
+test "control characters never reach the terminal" {
+    assert hemorrhage.view.short("/Users/a", "/Users/a/x\x1b[2Jy") == "~/x?[2Jy"
+}
+
+fn thing(path: str, what: str, bytes: u64, changed: i64) -> hemorrhage.scan.Item {
+    hemorrhage.scan.Item { kind: .Project, what: what.clone(), path: path.clone(), id: hemorrhage.mac.Ident { dev: 1, ino: 1, changed }, bytes, group: hemorrhage.rules.split_last(path).0 }
+}
+
+fn sample() -> hemorrhage.pick.Menu {
+    let now = hemorrhage.pick.RECENT * 10
+    let items: Vec<hemorrhage.scan.Item> = [
+        thing("/u/b/node_modules", "node_modules", 500, 0),
+        thing("/u/a/node_modules", "node_modules", 400, 0),
+        thing("/u/a/.next", ".next", 300, now),
+        thing("/u/c/target", "target", 100, 0),
+        thing("/u/empty/target", "target", 0, 0),
+    ]
+    hemorrhage.pick.Menu.from("/u", items, true, now, false)
+}
+
+fn ch(c: u8) -> hemorrhage.term.Key { .Char { c } }
+
+test "projects are grouped, biggest first, and recent ones start off" {
+    let m = sample()
+    assert m.rows.len() == 4
+    assert m.rows[0].place == "~/a"
+    assert m.rows[1].label == ".next"
+    assert !m.rows[1].on
+    assert m.rows[2].place == "~/b"
+    assert m.totals() == (1000, 3)
+}
+
+test "keys follow Mole" {
+    let m = sample()
+    m.press(.Up, 5)
+    assert m.at == 0
+    m.press(ch(']'), 5)
+    assert m.at == 2
+    m.press(ch(']'), 5)
+    m.press(ch(']'), 5)
+    assert m.at == 3
+    m.press(ch('['), 5)
+    m.press(ch('['), 5)
+    assert m.at == 0
+    m.press(ch('x'), 5)
+    assert m.at == 2
+    assert m.totals() == (600, 2)
+    m.press(ch('i'), 5)
+    assert m.totals() == (700, 2)
+    m.press(ch('a'), 5)
+    assert m.totals() == (1300, 4)
+    m.press(.Space, 5)
+    assert m.totals() == (800, 3)
+    m.press(.Bottom, 5)
+    m.press(.Down, 5)
+    assert m.at == 3
+    m.query = "NEXT"
+    m.find(0)
+    assert m.at == 1
+}
+
+test "rows fit the width, wide characters included" {
+    let m = sample()
+    m.rows[0].place = "~/プロジェクト/とても長い名前のフォルダー/もっと/深い/場所"
+    for w in 30..120 { assert hemorrhage.screen.cells(hemorrhage.pick.row_text(m, 0, w)) <= w }
+    for w in 0..60 { assert hemorrhage.screen.cells(hemorrhage.screen.middle(m.rows[0].place, w)) <= w }
+}
+
+const ONE: hemorrhage.stage.Area = hemorrhage.stage.Area { x: 0, y: 0, cols: 1, rows: 1 }
+
+fn painted(colors: hemorrhage.stage.Colors, pixels: Vec<u8>, again: bool) -> str {
+    let st = hemorrhage.stage.Stage.new(colors)
+    st.pixels = pixels.clone()
+    let f = hemorrhage.term.Frame { out: std.bytes.Bytes.new(), color: true }
+    st.encode(mut f, ONE)
+    if again {
+        f.out = std.bytes.Bytes.new()
+        st.encode(mut f, ONE)
+    }
+    std.text.from_utf8_slice(f.out.view_of()) ?? "bad"
+}
+
+fn block(tone: u8, red: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..72 {
+        let left = i % 6 < 3
+        out.push(if left { tone } else { 0 })
+        out.push(if left { red } else { 0 })
+        out.push(0)
+        out.push(255)
+    }
+    out
+}
+
+test "pixels become dots" {
+    let home = "\x1b[1;1H"
+    assert painted(.Full, block(0, 0), false) == "$home "
+    assert painted(.Full, block(255, 0), false) == "$home\x1b[38;2;228;228;228m⡇\x1b[0m"
+    assert painted(.Full, block(0, 255), false) == "$home\x1b[38;2;220;31;58m⡇\x1b[0m"
+    assert painted(.Few, block(0, 255), false) == "$home\x1b[38;5;160m⡇\x1b[0m"
+    assert painted(.Full, block(0, 255), true) == ""
+}
+
+test "the wordmark keeps its size" {
+    let rows = hemorrhage.mark.rows()
+    assert rows.len() == hemorrhage.mark.HEIGHT
+    for r in rows { assert hemorrhage.screen.cells(r) == hemorrhage.mark.WIDTH }
+}
+
+fn bare(s: str) -> str {
+    let part = s.split("\x1b")
+    let out = part[0].clone()
+    for i in 1..part.len() {
+        let end: u64 = 0
+        while part[i].byte(end) != 'm' { end += 1 }
+        out.push(part[i][end + 1..part[i].len()])
+    }
+    out
+}
+
+test "the blood bar drains and keeps its width" {
+    let plain = hemorrhage.screen.Look { color: false, moving: false }
+    assert plain.blood(1.0, 1.0, 10) == "##########"
+    assert plain.blood(0.5, 0.9, 10) == "#####....."
+    assert plain.blood(0.01, 0.01, 10) == "#........."
+    assert plain.blood(0.0, 0.0, 10) == ".........."
+    assert plain.blood(2.0, 2.0, 10) == "##########"
+    let l = hemorrhage.screen.Look { color: true, moving: true, full: true }
+    for i in 0..101 {
+        let level = i.to_f64() / 100.0
+        for trail in [level, level + 0.2, 1.0] { assert hemorrhage.screen.cells(bare(l.blood(level, trail, 32))) == 32 }
+        assert hemorrhage.screen.cells(bare(hemorrhage.bleed.wound(l, level * 9.0, level, 32))) == 32
+        assert hemorrhage.screen.cells(bare(hemorrhage.bleed.title(l, level * 20.0))) == hemorrhage.mark.WIDTH
+        assert hemorrhage.screen.cells(bare(hemorrhage.bleed.pulse(l, level * 5.0))) == hemorrhage.bleed.BEAT
+    }
+}
+
+fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.0001 }
+
+test "a gauge drains to its new reading and leaves a trail" {
+    let start = hemorrhage.status.flowing(0.8, 0.3, 0.0)
+    assert near(start.0, 0.8) && near(start.1, 0.8)
+    let middle = hemorrhage.status.flowing(0.8, 0.3, 0.4)
+    assert near(middle.0, 0.3) && middle.1 > 0.5
+    let end = hemorrhage.status.flowing(0.8, 0.3, hemorrhage.status.SETTLED)
+    assert near(end.0, 0.3) && near(end.1, 0.3)
+    let up = hemorrhage.status.flowing(0.2, 0.9, 0.1)
+    assert up.0 > 0.2 && up.0 < 0.9 && near(up.0, up.1)
+}
+
+test "drips stay as wide as the stamp" {
+    let l = hemorrhage.screen.Look { color: true, moving: true, full: true }
+    for width in 4u64..20u64 {
+        for i in 0..40 { assert hemorrhage.screen.cells(bare(hemorrhage.bleed.stamp(l, i.to_f64() * 0.3, width))) == width }
+    }
+}
+
+test "a drop grows, lets go and falls out of sight" {
+    assert hemorrhage.bleed.drop(0.0, 4.0) == 0
+    assert hemorrhage.bleed.drop(3.5, 4.0) == 7
+    assert hemorrhage.bleed.drop(3.8, 4.0) == 14
+    assert hemorrhage.bleed.drop(3.99, 4.0) == 0
+}
+
+test "no heartbeat before the first reading" {
+    let l = hemorrhage.screen.Look { color: true, moving: true }
+    assert bare(hemorrhage.bleed.pulse(l, 0.0)) == "⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤"
+    assert bare(hemorrhage.bleed.pulse(l, 2.0)) != bare(hemorrhage.bleed.pulse(l, 0.0))
+}
+
+test "the stamp is found in a line" {
+    let l = hemorrhage.screen.Look { color: true, moving: false, full: true }
+    assert hemorrhage.bleed.span("remove 1 app, ${l.stamp("12.6MB")}  with your data") == (14, 8)
+    assert hemorrhage.bleed.span("nothing red here") == (0, 0)
+}
+
+test "the disk draws on the GPU and loses its red" {
+    provide { hemorrhage.metal.Metal } {
+        let st = hemorrhage.stage.Stage.new(.Full)
+        assert st.ready()
+        let reds: Vec<u64> = []
+        let wastes: Vec<f64> = [0.5, 0.2, 0.0]
+        for waste in wastes {
+            let f = hemorrhage.term.Frame { out: std.bytes.Bytes.new(), color: true }
+            assert st.paint(mut f, hemorrhage.stage.Area { x: 0, y: 0, cols: 48, rows: 24 }, hemorrhage.stage.Shot { time: 5.0, waste })
+            let red: u64 = 0
+            let bone: u64 = 0
+            for k in 0u64..82944u64 {
+                if st.pixels[k * 4 + 1] > 200 { red += 1 }
+                if st.pixels[k * 4] > 100 { bone += 1 }
+            }
+            assert bone > 5000
+            reds.push(red)
+        }
+        assert reds[0] > reds[1] && reds[1] > reds[2]
+    }
+}
+
+test "only known places are allowed" {
+    let h = "/Users/a"
+    let k: hemorrhage.rules.Kind = .Project
+    assert hemorrhage.rules.allows(h, k, "/Users/a/code/x/node_modules")
+    assert !hemorrhage.rules.allows(h, k, "/Users/a/code/x/.git")
+    assert !hemorrhage.rules.allows(h, k, "/Users/b/code/x/node_modules")
+    assert !hemorrhage.rules.allows(h, k, "/Users/a/../b/node_modules")
+    assert !hemorrhage.rules.allows(h, k, "/Users/a/Library/x/node_modules")
+    assert !hemorrhage.rules.allows(h, k, "/Users/a")
+    assert hemorrhage.rules.allows(h, .Cache, "/Users/a/Library/Caches")
+    assert !hemorrhage.rules.allows(h, .Cache, "/Users/b/Library/Caches")
+    assert !hemorrhage.rules.allows(h, .Cache, "/System/Library")
+    assert !hemorrhage.rules.allows(h, .Cache, "/Users/a/Library/Caches/..")
+}
+
+test "clean never touches protected paths" {
+    let n = hemorrhage.shield.names()
+    let h = "/Users/a"
+    let kept: Vec<str> = ["", "/", "/Users", "/Users/a", "/System/Library/x", "/etc/hosts", "/Applications", "/Users/a/Library", "/Users/a/Library/Caches", "/Users/a/.cache", "/Users/a/Documents", "/Users/a/.config", "/Users/a/Library/Caches/com.apple.Safari", "/Users/a/Library/Caches/ms-playwright", "/Users/a/Library/Caches/com.1password.7", "/Users/a/Library/Keychains/x", "/Users/a/Library/Mail/x", "/Users/a/Library/Mobile Documents/x", "/Users/a/Library/Containers/com.apple.Notes", "/Users/a/Library/Containers/com.tencent.qq/Data/Documents/x", "/Users/a/Library/Application Support/Claude", "/Users/a/.claude/projects/x", "/Users/a/.codex/sessions/x", "/Users/a/Library/Caches/x/../../Keychains", "/Users/a/Library/Application Support/Google/Chrome/Default/Local Extension Settings/x", "/Users/a/Library/Application Support/X/Service Worker/Database/x", "/Users/a/Library/Caches/tailscale-x"]
+    for k in kept { assert n.protects(h, k) }
+    let free: Vec<str> = ["/Users/a/Library/Caches/Some App", "/Users/a/Library/Caches/pip", "/Users/a/Library/Caches/com.apple.Safari/WebKitCache", "/Users/a/.npm/_cacache/tmp", "/Users/a/Library/Containers/com.tencent.qq/Data/Library/Caches/x", "/Users/a/Library/Caches/ms-playwright-mcp/mcp-1/Default/Cache/x", "/Users/a/dev/app/.next/cache/webpack"]
+    for f in free { assert !n.protects(h, f) }
+}
+
+test "the cleaning table holds no broad path" {
+    let n: u64 = 0
+    for l in hemorrhage.targets.PLACES.split("\n") {
+        let f = l.split("\t")
+        assert f.len() == 7
+        assert !f[2].contains("..") && !f[2].contains("//")
+        let parts = f[2].split("/")
+        assert parts.len() >= 3 || f[2] == "~/.Trash/*" || f[2].starts_with("@tmp/") || f[2].starts_with("~/.")
+        assert f[2] != "~/Library/*" && f[2] != "@brew/*" && f[2] != "~/Documents/*"
+        n += 1
+    }
+    assert n > 600
+}
+
+test "words and versions" {
+    assert hemorrhage.clean.has_word("/x/foo bar", "bar")
+    assert !hemorrhage.clean.has_word("/x/foobar", "bar")
+    assert hemorrhage.clean.version_less("1.9.0", "1.10")
+    assert !hemorrhage.clean.version_less("2", "2.0")
+    assert hemorrhage.clean.shaped("1.2.3", "[0-9]*")
+    assert !hemorrhage.clean.shaped("v1.2.3", "[0-9]*")
+    assert hemorrhage.clean.shaped("a.log.3", "*.log.[0-9]*")
+}
+
+test "running programs are seen, with where they work" {
+    provide { hemorrhage.procs.Kernel } {
+        let begin = std.perf.now_ns()
+        let p = hemorrhage.procs.snapshot(true)
+        assert p.all.len() > 50
+        assert p.files.len() > 100
+        assert p.running("launchd")
+        assert !p.uses("/no/such/folder")
+        assert (std.perf.now_ns() - begin) / 1000000 < 3000
+    }
+}
+
+test "a path in a command line must end where a name ends" {
+    assert hemorrhage.procs.names_path("node /u/a/app/server.js", "/u/a/app")
+    assert !hemorrhage.procs.names_path("node /u/a/app2/server.js", "/u/a/app")
+    assert hemorrhage.procs.names_path("--dir=/U/A/App", "/u/a/app")
+    assert hemorrhage.procs.within("/u/a", "/u/a/b")
+    assert !hemorrhage.procs.within("/u/a", "/u/ab")
+}
+
+test "plists are read" {
+    provide { hemorrhage.plist.Objects } {
+        let pool = hemorrhage.plist.Objects.push()
+        let d = hemorrhage.plist.load("/System/Applications/Calculator.app/Contents/Info.plist")
+        assert hemorrhage.plist.text(hemorrhage.plist.get(d, "CFBundleIdentifier")) == "com.apple.calculator"
+        assert hemorrhage.plist.text(hemorrhage.plist.get(d, "Nope")) == ""
+        hemorrhage.plist.Objects.pop(pool)
+    }
+}
+
+test "keep lists protect a path, what is inside it and what holds it" {
+    let e = "/Users/a/Library/Caches/Foo*"
+    assert hemorrhage.guard.covers(e, "/users/a/library/caches/foobar/x")
+    assert hemorrhage.guard.covers(e, "/Users/a/Library")
+    assert !hemorrhage.guard.covers(e, "/Users/a/Library/Caches/Bar")
+    assert !hemorrhage.guard.covers("/Users/a/x/*/y", "/Users/a/x/b/z")
+    assert hemorrhage.guard.fits("com.apple.dock", "com.apple.*")
+    assert !hemorrhage.guard.fits("com.apple", "com.apple.*")
+    assert hemorrhage.guard.fits("abcabd", "*abd")
+}
+
+test "private folders are never offered" {
+    assert hemorrhage.guard.is_private("/Users/a/dev/balloon-game/node_modules")
+    assert hemorrhage.guard.is_private("/Users/a/.claude/projects/x/dist")
+    assert !hemorrhage.guard.is_private("/Users/a/.claude/worktrees/x/dist")
+    assert !hemorrhage.guard.is_private("/Users/a/dev/app/node_modules")
+}
+
+test "status numbers" {
+    assert hemorrhage.vitals.fixed(45.26, 1) == "45.3"
+    assert hemorrhage.vitals.fixed(7.0, 0) == "7"
+    let (all, each) = hemorrhage.vitals.usage([(0, 0), (0, 0)], [(50, 50), (100, 0)], 1000000000)
+    assert all > 74.9 && all < 75.1
+    assert each[0] < 50.1 && each[1] > 99.9
+    assert hemorrhage.status.duration("500ms") == 500000000
+    assert hemorrhage.status.duration("1m30s") == 90000000000
+    assert hemorrhage.status.duration("soon") == 0
+    assert hemorrhage.status.duration("5") == 0
+    assert hemorrhage.vitals.base_disk("/dev/disk3s1s1") == hemorrhage.vitals.base_disk("/dev/disk3s5")
+    assert hemorrhage.status.next_pass(5000000000, 0, 0) == hemorrhage.vitals.Pass.Full
+    assert hemorrhage.status.next_pass(5000000000, 4500000000, 0) == hemorrhage.vitals.Pass.Fast
+    assert hemorrhage.status.fit(["abc", "defgh", "ij"], 8) == "abc, ij"
+}
+
+test "the disk tree adds up" {
+    let part = hemorrhage.tree.Part { recs: [], large: [], ties: [], seen: 0 }
+    part.recs.push(hemorrhage.tree.Rec { id: 2, parent: 1, name: "a", bytes: 0, files: 0, bits: 0 })
+    part.recs.push(hemorrhage.tree.Rec { id: 3, parent: 2, name: "b", bytes: 0, files: 0, bits: 0 })
+    part.recs.push(hemorrhage.tree.Rec { id: 1, parent: 0, name: "", bytes: 10, files: 1, bits: 0 })
+    part.recs.push(hemorrhage.tree.Rec { id: 2, parent: 0, name: "", bytes: 20, files: 2, bits: 0 })
+    part.recs.push(hemorrhage.tree.Rec { id: 3, parent: 0, name: "", bytes: 30, files: 3, bits: hemorrhage.tree.UNREAD })
+    part.ties.push(hemorrhage.tree.Tie { dir: 2, id: 9, dev: 1, link: true, bytes: 100 })
+    part.ties.push(hemorrhage.tree.Tie { dir: 3, id: 9, dev: 1, link: true, bytes: 100 })
+    let t = hemorrhage.tree.build([("/x", 1)], 4, [move part])
+    assert t.bytes[1] == 160
+    assert t.bytes[2] == 150
+    assert t.bytes[3] == 30
+    assert t.files[1] == 6
+    assert t.bits[1] & hemorrhage.tree.UNREAD != 0
+    assert t.find("/x/a/b") == 3
+    assert t.find("/x/a/c") == 0
+    assert t.find("/xa") == 0
+    assert t.path(3) == "/x/a/b"
+    assert t.holds(2, 3) && !t.holds(3, 2)
+    t.shift(3, 30, 0)
+    assert t.bytes[1] == 130 && t.bytes[3] == 0
+}
+
+test "app ids and names" {
+    assert hemorrhage.apps.is_id("com.example.app-x")
+    assert !hemorrhage.apps.is_id("example") && !hemorrhage.apps.is_id("com..x") && !hemorrhage.apps.is_id("com.a_b") && !hemorrhage.apps.is_id("com.a/../b")
+    assert hemorrhage.apps.is_protected("com.apple.Safari") && hemorrhage.apps.is_protected("com.apple.Music") && !hemorrhage.apps.is_protected("com.apple.dt.Xcode")
+    assert hemorrhage.apps.base_name("Zed Nightly") == "Zed" && hemorrhage.apps.base_name("Nightly") == "Nightly"
+    assert hemorrhage.leftovers.holds_id("TEAM.com.foo.x", "com.foo") && hemorrhage.leftovers.holds_id("com.foo", "com.foo")
+    assert !hemorrhage.leftovers.holds_id("com.foobar", "com.foo") && !hemorrhage.leftovers.holds_id("xcom.foo", "com.foo")
+    assert hemorrhage.leftovers.is_own_data("/u", "/u/Library/Preferences/com.a.b.plist", "com.a.b", [])
+    assert !hemorrhage.leftovers.is_own_data("/u", "/u/Library/Application Support/Name", "com.a.b", [])
+    assert !hemorrhage.leftovers.is_own_data("/u", "/u/Library/LaunchAgents/com.a.b.plist", "com.a.b", [])
+    assert hemorrhage.leftovers.is_precious("/u", "/u/Library/Application Support/Firefox") && hemorrhage.leftovers.is_precious("/u", "/u/Library/Group Containers/x")
+    assert !hemorrhage.leftovers.is_own_cache("/u", "/u/Library/Caches/com.spotify.client") && hemorrhage.leftovers.is_own_cache("/u", "/u/Library/Caches/com.a.b")
+    assert hemorrhage.uninstall.mentions("x=/A/B.app/C", "/A/B.app") && !hemorrhage.uninstall.mentions("/A/B.apple", "/A/B.app")
+    assert hemorrhage.uninstall.dock_rows(["file:///Applications/A%20B.app/", "file:///Applications/C.app/"], ["/Applications/A B.app"]) == [0]
+}
+
+test "uninstall never touches shared folders" {
+    for p in ["/u/Library", "/u/Library/Caches", "/u/Library/Application Support", "/u/.config", "/u/Library/Mail/x", "/u/.ssh/x", "/Applications", "/System/x", "/u/Library/Caches/../x", "/u/Library/Application Support/Google"] { assert hemorrhage.shield.guards("/u", p) }
+    for p in ["/Applications/X.app", "/u/Applications/X.app", "/u/Library/Caches/com.a.b", "/u/Library/Containers/com.a.b"] { assert !hemorrhage.shield.guards("/u", p) }
+}
+
+test "analyze names and ages" {
+    assert hemorrhage.analyze.unused(0, 1000) == ""
+    assert hemorrhage.analyze.unused(1, 86400 * 89) == ""
+    assert hemorrhage.analyze.unused(1, 86400 * 130) == ">4mo"
+    assert hemorrhage.analyze.unused(1, 86400 * 800) == ">2y"
+    assert hemorrhage.analyze.utc(0) == "1970-01-01T00:00:00Z"
+    assert hemorrhage.analyze.runtime_name("com.apple.CoreSimulator.SimRuntime.iOS-18-2") == "iOS 18.2"
+    assert hemorrhage.analyze.count_snapshots("Snapshots for disk /:\ncom.apple.TimeMachine.2026-12-27-100000.local\ncom.apple.os.update-X\n") == 1
+    assert hemorrhage.tree.is_folded("node_modules", "/a") && !hemorrhage.tree.is_folded("src", "/a") && hemorrhage.tree.is_folded("$$RECYCLE.BIN", "/a")
+    assert hemorrhage.tree.is_plain("a.TS") && !hemorrhage.tree.is_plain("a.mov") && !hemorrhage.tree.is_plain("noext")
+}
+
+test "the password is only used where nobody else can write" {
+    let f = hemorrhage.admin.Facts { owner: 0, mode: 493, dir: true, link: false, links: 1 }
+    assert hemorrhage.admin.is_locked(f, 0)
+    assert !hemorrhage.admin.is_locked(f, 501)
+    assert !hemorrhage.admin.is_locked(hemorrhage.admin.Facts { owner: 0, mode: 509, dir: true, link: false, links: 1 }, 0)
+    assert !hemorrhage.admin.is_locked(hemorrhage.admin.Facts { owner: 0, mode: 495, dir: true, link: false, links: 1 }, 0)
+    assert !hemorrhage.admin.is_locked(hemorrhage.admin.Facts { owner: 0, mode: 493, dir: true, link: true, links: 1 }, 0)
+    assert !hemorrhage.admin.is_locked(hemorrhage.admin.Facts { owner: 501, mode: 493, dir: true, link: false, links: 1 }, 0)
+}
+
+test "macOS files" {
+    let good = hemorrhage.system.read_line("1:2:300:4|4|8|/private/var/log/a|b.log")
+    assert good is .Some(_)
+    if good is .Some(e) { assert e.path == "/private/var/log/a|b.log" && e.key == "1:2:300:4" && e.bytes == 4096 && e.changed == 4 }
+    for bad in ["", "1:2:3|4|8|/a", "1:2:3:4|x|8|/a", "1:2:3:4|4|8|a", "1:2:3:4|4|-8|/a"] { assert hemorrhage.system.read_line(bad) is .None }
+    let names = hemorrhage.shield.names()
+    provide { std.sys.Host } {
+        assert hemorrhage.system.is_kept(names, "/u", ["/private/var/log/keep.log"], "", "/private/var/log/keep.log", false)
+        assert !hemorrhage.system.is_kept(names, "/u", [], "", "/private/var/log/old.log", false)
+    }
+    assert hemorrhage.system.is_spared("com.docker.vmnetd", "/Library/x") && hemorrhage.system.is_spared("x.y.z", "/Library/NordVPN/x") && !hemorrhage.system.is_spared("com.gone.tool", "/Library/Gone/tool")
+    assert hemorrhage.system.is_plain_program("/Library/Gone/tool")
+    for p in ["tool", "/opt/homebrew/bin/x", "/usr/bin/x", "/Library/../usr/x", "/Library//x"] { assert !hemorrhage.system.is_plain_program(p) }
+    assert hemorrhage.system.maker("Com.Gone.tool") == "com.gone" && hemorrhage.system.maker("gone.tool") == ""
+    let it = hemorrhage.scan.blank()
+    assert hemorrhage.system.index(it) is .None
+    it.group = "system:12"
+    assert hemorrhage.system.index(it) is .Some(12)
+}
+
+test "cleaned places rest, big ones and old records don't" {
+    let it = hemorrhage.scan.blank()
+    it.what = "npm cache directory"
+    it.path = "/u/.npm/_cacache"
+    it.bytes = 50_000_000
+    it.id.changed = 100_000
+    let key = hemorrhage.rest.key_of(it)
+    let all: Vec<hemorrhage.rest.Done> = [hemorrhage.rest.Done { key: key.clone(), at: 100_000 }]
+    assert hemorrhage.rest.is_resting(all, it, 100_500)
+    assert !hemorrhage.rest.is_resting([], it, 100_500)
+    assert !hemorrhage.rest.is_resting(all, it, 100_000 + hemorrhage.rest.DAY)
+    let big = it.clone()
+    big.bytes = hemorrhage.rest.GROWN + 1
+    assert !hemorrhage.rest.is_resting(all, big, 100_500)
+    let moved = it.clone()
+    moved.path = "/u/.npm"
+    moved.picks = ["_cacache/b"]
+    assert hemorrhage.rest.key_of(moved) == key
+    let part = it.clone()
+    part.flags = hemorrhage.scan.PART
+    assert hemorrhage.rest.is_resting(all, part, 100_000 + 6 * hemorrhage.rest.DAY)
+}
+
+test "keep list lines are read like Mole" {
+    let h = "/Users/a"
+    let same: Vec<(str, str)> = [("~/Library/Caches/Foo", "/Users/a/Library/Caches/Foo"), ("$$HOME/x", "/Users/a/x"), ("$${HOME}/Library/Caches/Foo*", "/Users/a/Library/Caches/Foo*"), ("/Users/a/x  # 1.2GB, 3 items", "/Users/a/x"), ("/Users/a//x/", "/Users/a/x"), ("~/Library/Developer/Xcode/iOS DeviceSupport/*/Symbols/System/Library/Caches/*", "/Users/a/Library/Developer/Xcode/* DeviceSupport/*/Symbols/System/Library/Caches/*")]
+    for s in same { assert (hemorrhage.guard.entry_of(h, s.0) ?? "") == s.1 }
+    for bad in ["", "# note", "Library/Caches", "/"] { assert hemorrhage.guard.entry_of(h, bad) is .None }
+    assert hemorrhage.guard.covers("/Users/a/Library/Caches/[Ff]oo", "/Users/a/Library/Caches/foo/x")
+    assert !hemorrhage.guard.covers("/Users/a/Library/Caches/[Gg]oo", "/Users/a/Library/Caches/fob")
+}
+
+test "keep list signs mean the same as in Mole" {
+    let h = "/Users/x/Library/Caches"
+    let yes: Vec<(str, str)> = [("$h/[!A-Z]oo", "$h/foo"), ("$h/[[:lower:]]oo", "$h/foo"), ("$h/v[[:digit:]]*", "$h/v2x/a"), ("$h/My\\ App*", "$h/My App 1"), ("$h/\\[a\\]x*", "$h/[a]xy"), ("$h/a\\/b*", "$h/a/bc"), ("$h/[client] work/keep", "$h/[client] work/keep/x"), ("$h/a\\b", "$h/a\\b/x"), ("$h/x[ab", "$h/x[ab"), ("$h/x[!a]*", "$h")]
+    for p in yes { assert hemorrhage.guard.covers(p.0, p.1) }
+    let no: Vec<(str, str)> = [("$h/v[[:digit:]]*", "$h/w2"), ("$h/My\\ App*", "$h/Other"), ("$h/x[ab]y", "$h/xaz")]
+    for p in no { assert !hemorrhage.guard.covers(p.0, p.1) }
+}
+
+test "keep list lines reach a home behind a link" {
+    let all: Vec<(str, str)> = [("/Users/*/Library/Caches/a", "/Volumes/D/v/Library/Caches/a"), ("/Users/**/a", "/Volumes/D/v/**/a"), ("/Users/v", "/Volumes/D/v"), ("/Users/[vw]/b*", "/Volumes/D/v/b*"), ("/Users", "/Volumes/D/v"), ("/U*", "/Volumes/D/v"), ("/Users/x/a", "")]
+    for p in all { assert hemorrhage.guard.from_home(p.0, "/Users/v", "/Volumes/D/v") == p.1 }
+}
+
+test "a Swift output belongs to the project above" {
+    let all: Vec<(str, Vec<str>)> = [("/a/x/.build/arm64-apple-macosx", ["/a/x/.build", "/a/x"]), ("/a/x/.build/index-build/arm64-apple-macosx", ["/a/x/.build/index-build", "/a/x"]), ("/a/x/.build/index-build", ["/a/x/.build", "/a/x"]), ("/a/x/node_modules", ["/a/x"])]
+    for p in all { assert hemorrhage.guard.projects_of(p.0) == p.1 }
+}
+
+test "a folder never turns into one on another disk" {
+    provide { std.sys.Host } {
+        assert hemorrhage.config.on_disk("/system/volumes/vm") == "/System/Volumes/VM"
+        assert hemorrhage.config.on_disk("/usr/BIN") == "/usr/bin" && hemorrhage.config.on_disk("/usr/bin") == "/usr/bin"
+        assert hemorrhage.config.on_disk("/nothing/HERE") == "/nothing/HERE"
+    }
+}
+
+test "odd letters on a command line never stop a run" {
+    assert !hemorrhage.procs.names_path("/Users/v/Projects/日本/server.js", "/Users/v/Projects/ap")
+    assert hemorrhage.procs.names_path("“/Users/v/日本/x/server.js”", "/users/v/日本/x")
+    assert hemorrhage.procs.names_path("a /p/app\n/p/ap", "/p/ap") && !hemorrhage.procs.names_path("/p/app", "/p/ap")
+    assert hemorrhage.procs.mentions("ééé/é", "é") && hemorrhage.procs.mentions("éé", "é") && !hemorrhage.procs.mentions("one.app", "one") && hemorrhage.procs.mentions("--dir=é", "é")
+}
+
+test "project folders stay inside every list" {
+    let two: Vec<Vec<str>> = [["/a/b", "/c"], ["/a"]]
+    assert hemorrhage.config.is_inside(two, "/a/b/x") && !hemorrhage.config.is_inside(two, "/a/bc") && !hemorrhage.config.is_inside(two, "/c/x")
+    let none: Vec<Vec<str>> = []
+    assert hemorrhage.config.is_inside(none, "/z")
+}
+
+test "a command stays when it reaches a place left out" {
+    let brew = hemorrhage.scan.blank()
+    brew.what = "Homebrew cleanup"
+    let one = hemorrhage.scan.blank()
+    one.path = "/Users/a/Library/Caches"
+    one.picks = ["Homebrew/downloads/x", "Foo/"]
+    assert hemorrhage.tools.overlaps("/Users/a", brew, [one.clone()])
+    one.picks = ["Homebrew.old/", "Foo/"]
+    assert !hemorrhage.tools.overlaps("/Users/a", brew, [one.clone()])
+    assert !hemorrhage.tools.overlaps("/Users/a", brew, [])
+}
+
+test "odd names and system places are refused" {
+    assert hemorrhage.shield.is_plain("/Users/a/x y") && !hemorrhage.shield.is_plain("/Users/a/Icon\r") && !hemorrhage.shield.is_plain("/Users/a/x\n")
+    for p in ["/", "/Applications", "/System", "/usr", "/var/folders", "/Users", "/Library"] { assert hemorrhage.shield.is_critical_path(p) }
+    assert !hemorrhage.shield.is_critical_path("/Users/a/Library/Caches/Foo")
+    for d in ["deno", "/", "/Users/a", "/Users/a/", "/Users/a/Library/Caches", "/Users/a/.cache/", "/Users/a/../b", "/Users/a//b", "/Users/a/./b"] { assert hemorrhage.clean.is_broad("/Users/a", d) }
+    assert !hemorrhage.clean.is_broad("/Users/a", "/Users/a/Library/Caches/deno")
+}
+
+test "words end at an underscore, databases match in any case" {
+    assert hemorrhage.clean.has_word("/usr/local/bin/vendor_updater", "updater")
+    for d in ["/x/Cache.DB", "/x/a.sqlite", "/x/a.sqlite3-wal", "/x/a.db-shm", "/x/a.db-journal"] { assert hemorrhage.clean.is_data(d) }
+    assert !hemorrhage.clean.is_data("/x/a.dbx")
+    assert hemorrhage.clean.is_version("131.0.2903.112") && !hemorrhage.clean.is_version("131.0.2903.112-beta") && !hemorrhage.clean.is_version("weird")
+}
+
+test "wallpaper downloads and helper programs" {
+    let z = "/private/var/folders/zz/abc/T/"
+    assert hemorrhage.system.is_wallpaper("${z}com.apple.idleassetsd/a.mov") && hemorrhage.system.is_wallpaper("${z}x/com.apple.idleassetsd/a/b/c/d/e.mov")
+    for p in ["${z}com.apple.idleassetsd", "${z}com.apple.idleassetsd2/a.mov", "${z}x/y/com.apple.idleassetsd/a.mov", "${z}com.apple.idleassetsd/a/b/c/d/e/f.mov", "/private/var/folders/ab/abc/T/com.apple.idleassetsd/a.mov"] { assert !hemorrhage.system.is_wallpaper(p) }
+    for p in ["/System/Volumes/Data/usr/bin/x", "/.hidden/x", "/library/privilegedhelpertools/a.app/contents/macos/a", "/Library/PrivilegedHelperTools/A.app/Contents/MacOS/A"] { assert !hemorrhage.system.is_plain_program(p) }
+}
+
+test "only real log names count" {
+    for n in ["a.log", "a.log.1", "a.log.22.gz", "a.log.gz"] { assert hemorrhage.clean.is_log_name(n) }
+    for n in ["a.log.2024-05-01", "a.log.1.keep", "a.log.", "a.log.old", "alog", "a.gz", "a.log.1x"] { assert !hemorrhage.clean.is_log_name(n) }
+}
+
+test "links that brew drops come back, and only those" {
+    provide { std.sys.Host } {
+        let got = hemorrhage.tool.run(["/usr/bin/mktemp", "-d", "/private/tmp/hemorrhage-unit-XXXXXX"], "/", 5)
+        let top = got.out.trim()
+        assert got.code == 0 && top.starts_with("/private/tmp/hemorrhage-unit-")
+        try {
+            for d in ["bin", "Cellar/a/1/bin", "Cellar/b/1/bin", "else"] { std.sys.Fs.make_dir_all("$top/$d")? }
+            for f in ["bin/brew", "Cellar/a/1/bin/a", "Cellar/b/1/bin/b", "else/c"] { std.sys.Fs.write_atomic("$top/$f", std.bytes.of_str("x"))? }
+            std.sys.Fs.symlink("../Cellar/a/1/bin/a", "$top/bin/a")?
+            std.sys.Fs.symlink("../Cellar/b/1/bin/b", "$top/bin/b")?
+            std.sys.Fs.symlink("../else/c", "$top/bin/c")?
+            std.sys.Fs.symlink("../Cellar/a/1/bin/none", "$top/bin/d")?
+            let it = hemorrhage.scan.blank()
+            it.what = "Homebrew cleanup"
+            it.run = ["$top/bin/brew", "cleanup"]
+            std.sys.Fs.write_atomic("$top/bin/brew", std.bytes.of_str("#!/bin/sh\n[ \"$$1\" = --cellar ] && echo $top/Cellar || echo $top\n"))?
+            assert hemorrhage.tool.run(["/bin/chmod", "755", "$top/bin/brew"], "/", 5).code == 0
+            let links = hemorrhage.tools.brew_links(it)
+            assert links.len() == 2
+            for n in ["a", "b", "c", "d"] { std.sys.Fs.remove("$top/bin/$n")? }
+            std.sys.Fs.remove("$top/Cellar/b/1/bin/b")?
+            hemorrhage.tools.put_back(links)
+            assert std.sys.Fs.read_link("$top/bin/a")? == "../Cellar/a/1/bin/a"
+            for n in ["b", "c", "d"] { assert !hemorrhage.config.exists("$top/bin/$n") }
+            for f in ["bin/a", "bin/brew", "Cellar/a/1/bin/a", "else/c"] { std.sys.Fs.remove("$top/$f")? }
+            for d in ["bin", "Cellar/a/1/bin", "Cellar/a/1", "Cellar/a", "Cellar/b/1/bin", "Cellar/b/1", "Cellar/b", "Cellar", "else"] { std.sys.Fs.remove("$top/$d")? }
+            std.sys.Fs.remove(top)?
+        } catch { std.sys.IoError { .. } => { assert false } }
+    }
+}

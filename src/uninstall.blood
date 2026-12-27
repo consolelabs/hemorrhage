@@ -1,0 +1,684 @@
+namespace hemorrhage.uninstall
+
+pub enum Data { Own, All, None }
+
+pub struct Wish { words: Vec<str>, dry: bool, forever: bool, data: Data, list: bool, json: bool }
+
+pub struct Piece { path: str, own: bool, on: bool, bytes: u64, mark: str }
+
+pub struct Plan { app: hemorrhage.apps.App, inner: Vec<str>, twin: str, unsure: str, pieces: Vec<Piece>, system: Vec<str>, agents: Vec<str>, bytes: u64, running: bool, why: str, boss: bool = false }
+
+struct World { casks: Vec<(str, str)>, brew: str, cache: str }
+
+pub struct Outcome { done: Vec<str>, failed: Vec<str>, bytes: u64, removed: Vec<str>, alive: Vec<str>, casks: u64, stopped: bool }
+
+fn ident(path: str) -> str needs { std.sys.Fs } { if hemorrhage.kit.stat(path) is .Some(s) { "${s.dev}:${s.inode}" } else { "" } }
+
+fn can_change(dir: str) -> bool needs { hemorrhage.mac.Sys } { hemorrhage.mac.Sys.access(std.bytes.of_str(hemorrhage.mac.c_path(dir)), 2) == 0 }
+
+fn world(c: hemorrhage.kit.Ctx) -> World needs { std.sys.Fs, std.sys.Process } {
+    let w = World { casks: [], brew: "", cache: "" }
+    if !c.real { return w }
+    w.casks = hemorrhage.apps.casks(["/opt/homebrew/Caskroom", "/usr/local/Caskroom"])
+    for b in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"] { if w.brew.is_empty() && hemorrhage.config.is_file(b) { w.brew = b.clone() } }
+    let got = hemorrhage.tool.run(["/usr/bin/getconf", "DARWIN_USER_CACHE_DIR"], "/", 5)
+    let dir = got.out.trim().clone()
+    if got.code == 0 && dir.starts_with("/var/folders/") && dir.ends_with("/C/") { w.cache = dir[0..dir.len() - 1].clone() }
+    w
+}
+
+fn pids(p: hemorrhage.procs.Procs, app: str) -> Vec<i32> needs { std.sys.Fs, hemorrhage.procs.Kernel } {
+    let here = hemorrhage.apps.real(app)
+    let me = hemorrhage.procs.Kernel.getuid()
+    let out: Vec<i32> = []
+    for q in p.all { if q.uid == me && !q.ours && (hemorrhage.procs.within(here, q.path) || hemorrhage.procs.within(app, q.path)) { out.push(q.pid.to_i32()) } }
+    out
+}
+
+fn hosts_us(p: hemorrhage.procs.Procs, app: str) -> bool needs { std.sys.Fs, hemorrhage.procs.Kernel } {
+    let here = hemorrhage.apps.real(app)
+    let at = hemorrhage.procs.Kernel.getpid().to_u32()
+    for _ in 0..64 {
+        let next: u32 = 0
+        for q in p.all { if q.pid == at {
+            if hemorrhage.procs.within(here, q.path) { return true }
+            next = q.parent
+        } }
+        if next <= 1 { return false }
+        at = next
+    }
+    false
+}
+
+fn prepare(c: hemorrhage.kit.Ctx, boss: hemorrhage.admin.Admin, w: World, all: hemorrhage.apps.Copies, p: hemorrhage.procs.Procs, a: hemorrhage.apps.App, data: Data) -> Plan needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process } {
+    let plan = Plan { app: a.clone(), inner: [], twin: "", unsure: "", pieces: [], system: [], agents: [], bytes: a.bytes, running: false, why: "" }
+    let maker = hemorrhage.apps.vendor(a.id, a.name, a.file)
+    if a.stamp() != a.mark { plan.why = "it changed since the scan" }
+    if hemorrhage.apps.is_protected(a.id) { plan.why = "it's part of macOS" }
+    if !maker.is_empty() { plan.why = "it needs the official $maker uninstaller" }
+    if hosts_us(p, a.path) { plan.why = "hemorrhage is running inside it" }
+    let (token, sure) = hemorrhage.apps.cask_of(a.path, w.casks, w.brew)
+    plan.app.token = token
+    if !sure { plan.why = "Homebrew's answer about it is unclear. try brew info --cask" }
+    if plan.app.token.is_empty() && plan.why.is_empty() && !can_change(hemorrhage.rules.split_last(a.path).0) {
+        let known: Map<str, bool> = Map.new()
+        plan.boss = boss.locked(a.path, mut known)
+        if !plan.boss { plan.why = "it can't be removed safely from that folder. use Finder" }
+    }
+    if !plan.why.is_empty() { return plan }
+    plan.running = pids(p, a.path).len() > 0
+    plan.twin = if plan.app.token.is_empty() && hemorrhage.apps.is_link(a.path) { hemorrhage.apps.real(a.path) } else { hemorrhage.apps.twin(a, all, []) }
+    plan.unsure = all.unsure.clone()
+    plan.agents = hemorrhage.leftovers.agents(c.home, a)
+    if !plan.twin.is_empty() || !plan.unsure.is_empty() { return plan }
+    plan.inner = hemorrhage.leftovers.helpers(a.path)
+    for path in hemorrhage.leftovers.find(c.home, a, plan.inner, w.cache) {
+        let own = hemorrhage.leftovers.is_own_cache(c.home, path)
+        let on = own || (!hemorrhage.leftovers.is_precious(c.home, path) && match data {
+            .Own => hemorrhage.leftovers.is_own_data(c.home, path, a.id, plan.inner),
+            .All => true,
+            .None => false,
+        })
+        plan.pieces.push(Piece { path: path.clone(), own, on, bytes: 0, mark: ident(path) })
+    }
+    plan.system = hemorrhage.leftovers.system(a, plan.inner)
+    plan
+}
+
+fn weigh(c: hemorrhage.kit.Ctx, mut plans: Vec<Plan>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.tasks.Tasks } {
+    let roots: Vec<str> = []
+    for p in plans {
+        if !p.why.is_empty() { continue }
+        if hemorrhage.mac.ident_at(p.app.path).is_some() && !roots.contains(p.app.path) { roots.push(p.app.path.clone()) }
+        for x in p.pieces { if hemorrhage.mac.ident_at(x.path).is_some() && !roots.contains(x.path) { roots.push(x.path.clone()) } }
+    }
+    let known: Map<str, u64> = Map.new()
+    if roots.len() > 0 {
+        let t = hemorrhage.tree.scan(c.home, roots, [], c.threads, .None, stage)
+        for i in 0..roots.len() { known.insert(roots[i].clone(), t.bytes[i + 1]) }
+    }
+    for i in 0..plans.len() {
+        plans[i].bytes = known.get(plans[i].app.path) ?? file_size(plans[i].app.path)
+        for k in 0..plans[i].pieces.len() { plans[i].pieces[k].bytes = known.get(plans[i].pieces[k].path) ?? file_size(plans[i].pieces[k].path) }
+    }
+}
+
+fn apps_of(c: hemorrhage.kit.Ctx, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> Vec<hemorrhage.apps.App> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let all = hemorrhage.apps.find(c)
+    let roots: Vec<str> = []
+    let at: Vec<u64> = []
+    for i in 0..all.len() {
+        if all[i].bytes > 0 || all[i].steam || hemorrhage.mac.ident_at(all[i].path).is_none() { continue }
+        roots.push(all[i].path.clone())
+        at.push(i)
+    }
+    if roots.len() == 0 { return all }
+    let t = hemorrhage.tree.scan(c.home, roots, [], c.threads, .None, stage)
+    for k in 0..at.len() { all[at[k]].bytes = t.bytes[k + 1] }
+    all
+}
+
+fn file_size(path: str) -> u64 needs { hemorrhage.mac.Sys } {
+    let st = hemorrhage.mac.RawStat { words: [0; 18] }
+    if hemorrhage.mac.Sys.lstat(std.bytes.of_str(hemorrhage.mac.c_path(path)), mut st) == 0 { std.num.max(st.words[13], 0).to_u64() * 512 } else { 0 }
+}
+
+pub fn when(used: i64, now: i64) -> str {
+    let d = (now - used) / 86400
+    if used <= 0 || d < 0 { "" } else if d == 0 { "today" } else if d == 1 { "yesterday" } else if d < 7 { "${d}d ago" } else if d < 30 { "${d / 7}w ago" } else if d < 365 { "${d / 30}mo ago" } else { "${d / 365}y ago" }
+}
+
+fn menu_of(home: str, all: Vec<hemorrhage.apps.App>, casks: Vec<(str, str)>, now: i64) -> hemorrhage.pick.Menu {
+    let m = hemorrhage.pick.Menu { rows: [], at: 0, top: 0, query: "", note: "", projects: false, title: "uninstall", one: "app", many: "apps", side: 10, strict: true, apps: true }
+    for i in 0..all.len() {
+        let a = all[i]
+        let brew = false
+        for k in casks { if hemorrhage.rules.split_last(k.1).1 == "${a.file}.app" { brew = true } }
+        m.rows.push(hemorrhage.pick.Row { item: i, group: i, place: hemorrhage.journal.escape(a.name), label: if a.steam { "Steam" } else if brew { "Homebrew" } else { "" }, size: a.bytes, kept: 0, age: when(a.used, now), path: hemorrhage.view.short(home, a.path), on: false, part: a.steam || a.bytes == 0, used: a.used })
+    }
+    m.arrange()
+    m
+}
+
+pub fn match_words(home: str, all: Vec<hemorrhage.apps.App>, words: Vec<str>, casks: Vec<(str, str)>) -> (Vec<u64>, Vec<str>) needs { std.sys.Fs } {
+    let out: Vec<u64> = []
+    let bad: Vec<str> = []
+    let tries: Vec<str> = []
+    let each_exact = true
+    for w in words { if exact(all, w).len() == 0 { each_exact = false } }
+    let whole = std.text.join(words, " ")
+    if words.len() > 1 && !each_exact && !whole.starts_with("/") && !whole.starts_with("~") && !whole.starts_with(".") {
+        let e = exact(all, whole)
+        if e.len() == 0 { e = part(all, whole) }
+        if e.len() > 0 { return (move e, []) }
+    }
+    for w in words { if !w.trim().is_empty() { tries.push(w.clone()) } }
+    for w in tries {
+        if w.starts_with("/") || w.starts_with("./") || w.starts_with("../") || w.starts_with("~/") {
+            let full = hemorrhage.apps.real(if w.starts_with("~/") { "$home${w[1..w.len()]}" } else { w.clone() })
+            let hit = false
+            for i in 0..all.len() { if all[i].path == w || hemorrhage.apps.real(all[i].path) == full {
+                hit = true
+                if !out.contains(i) { out.push(i) }
+            } }
+            if !hit { bad.push("no app at $w") }
+            continue
+        }
+        let e = exact(all, w)
+        if e.len() > 1 {
+            let paths: Vec<str> = []
+            for i in e { paths.push(all[i].path.clone()) }
+            bad.push("$w is more than one app: ${std.text.join(paths, ", ")}")
+            continue
+        }
+        if e.len() == 0 { e = part(all, w) }
+        if e.len() == 0 { for k in casks { if k.0 == hemorrhage.pick.lower(w) { for i in 0..all.len() { if hemorrhage.apps.real(k.1) == hemorrhage.apps.real(all[i].path) && !e.contains(i) { e.push(i) } } } } }
+        if e.len() == 0 { bad.push("no app called $w") }
+        for i in e { if !out.contains(i) { out.push(i) } }
+    }
+    (move out, move bad)
+}
+
+fn exact(all: Vec<hemorrhage.apps.App>, w: str) -> Vec<u64> {
+    let low = hemorrhage.pick.lower(w)
+    let out: Vec<u64> = []
+    for i in 0..all.len() { if hemorrhage.pick.lower(all[i].name) == low || hemorrhage.pick.lower(all[i].file) == low { out.push(i) } }
+    out
+}
+
+fn part(all: Vec<hemorrhage.apps.App>, w: str) -> Vec<u64> {
+    let low = hemorrhage.pick.lower(w)
+    let out: Vec<u64> = []
+    for i in 0..all.len() { if hemorrhage.pick.lower(all[i].name).contains(low) || hemorrhage.pick.lower(all[i].file).contains(low) { out.push(i) } }
+    out
+}
+
+fn total(plans: Vec<Plan>) -> (u64, u64, bool) {
+    let bytes: u64 = 0
+    let apps: u64 = 0
+    let data = false
+    for p in plans {
+        if !p.why.is_empty() { continue }
+        apps += 1
+        bytes += p.bytes
+        for x in p.pieces { if x.on {
+            bytes += x.bytes
+            if !x.own { data = true }
+        } }
+    }
+    (bytes, apps, data)
+}
+
+fn count_data(plans: Vec<Plan>) -> u64 {
+    let n: u64 = 0
+    for p in plans { for x in p.pieces { if !x.own { n += 1 } } }
+    n
+}
+
+pub fn lines(l: hemorrhage.screen.Look, home: str, plans: Vec<Plan>, forever: bool, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let room = std.num.max(width.to_i64() - 14, 10).to_u64()
+    let goes: Vec<str> = []
+    let stays: Vec<str> = []
+    let system: Vec<str> = []
+    for p in plans {
+        let name = hemorrhage.journal.escape(p.app.name)
+        if !p.why.is_empty() {
+            out.push("${l.red("✗")} $name stays: ${p.why}.")
+            out.push("")
+            continue
+        }
+        out.push("${l.bold(name)}${l.gray(if p.running { "  running, it will be quit" } else { "" })}")
+        out.push("${hemorrhage.screen.before(hemorrhage.view.size(p.bytes), 9)}  ${hemorrhage.screen.middle(hemorrhage.view.short(home, p.app.path), room)}")
+        for x in p.pieces { if x.own { out.push("${hemorrhage.screen.before(hemorrhage.view.size(x.bytes), 9)}  ${hemorrhage.screen.middle(hemorrhage.view.short(home, x.path), room)}") } }
+        if !p.app.token.is_empty() && !forever { out.push(l.gray("Homebrew deletes this app, so it won't be in the Trash.")) }
+        if p.app.steam { out.push(l.gray("only the launcher goes. Steam keeps the game.")) }
+        if !p.twin.is_empty() { out.push(l.gray(hemorrhage.screen.clip("its files stay, ${hemorrhage.view.short(home, p.twin)} may use them.", width))) } else if !p.unsure.is_empty() { out.push(l.gray(hemorrhage.screen.clip("its files stay, ${p.unsure} couldn't be checked for a second copy.", width))) }
+        out.push("")
+        for x in p.pieces { if !x.own { if x.on { goes.push("${hemorrhage.screen.before(hemorrhage.view.size(x.bytes), 9)}  ${hemorrhage.screen.middle(hemorrhage.view.short(home, x.path), room)}") } else { stays.push("${hemorrhage.screen.before(hemorrhage.view.size(x.bytes), 9)}  ${hemorrhage.screen.middle(hemorrhage.view.short(home, x.path), room)}") } } }
+        for x in p.system { system.push("${hemorrhage.screen.before("", 11)}${hemorrhage.screen.middle(x, room)}") }
+    }
+    if goes.len() > 0 {
+        out.push(l.head("your data that goes"))
+        for x in goes { out.push(x.clone()) }
+        out.push("")
+    }
+    if stays.len() > 0 {
+        out.push(l.head("your data that stays"))
+        for x in stays { out.push(l.gray(x)) }
+        out.push("")
+    }
+    if system.len() > 0 {
+        out.push(l.head("system files that stay"))
+        for x in system { out.push(l.gray(x)) }
+        out.push("")
+    }
+    if out.len() > 0 { out.truncate(out.len() - 1) }
+    out
+}
+
+@derive(Copy, Eq)
+enum Answer { Yes, Data, No }
+
+fn review(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, home: str, plans: Vec<Plan>, wish: Wish) -> Answer needs { hemorrhage.mac.Sys } {
+    let was = (0u64, 0u64)
+    let top: u64 = 0
+    let dirty = true
+    let (bytes, apps, data) = total(plans)
+    let choice = count_data(plans) > 0
+    let begin = std.perf.now_ns()
+    let what = ""
+    let y: u64 = 0
+    t.drain()
+    loop {
+        let size = hemorrhage.term.size()
+        let wet = wish.forever && !wish.dry && l.color && size.rows > 11
+        let all = lines(l, home, plans, wish.forever, size.cols - 4)
+        let room = if size.rows > 9 { size.rows - 7 } else { 2 }
+        let most = if all.len() > room { all.len() - room } else { 0 }
+        top = std.num.min(top, most)
+        if dirty || was.0 != size.rows || was.1 != size.cols {
+            was = (size.rows, size.cols)
+            dirty = false
+            let f = hemorrhage.term.Frame.new(l.color)
+            f.line("")
+            f.line("  ${l.head(if wish.dry { "dry run" } else if wish.forever { "uninstall for good" } else { "uninstall to trash" })}${if most > 0 { l.gray("  ${top + 1}-${std.num.min(top + room, all.len())}/${all.len()}") } else { "" }}")
+            f.line("")
+            for i in top..std.num.min(top + room, all.len()) { f.line("  ${all[i]}") }
+            f.line("")
+            what = "${if wish.dry { "preview" } else { "remove" }} ${hemorrhage.view.count(apps, "app", "apps")}, ${l.stamp(hemorrhage.view.size(bytes))}${if data && size.cols >= 90 { "  with your data" } else { "" }}"
+            f.line("  $what")
+            if wet { f.line("") }
+            let more = "${if most > 0 { (if size.cols < 60 { "↑↓  " } else { "↑↓ ${l.gray("scroll")}  " }) } else { "" }}enter ${l.gray("confirm")}  ${if choice { "d ${l.gray(if size.cols < 60 { "data" } else { "choose data" })}  " } else { "" }}esc ${l.gray("cancel")}"
+            f.last("  $more")
+            y = 5 + std.num.min(room, all.len())
+            f.clear_rest()
+            if wet { hemorrhage.bleed.under(l, what, begin, y, mut f) }
+            f.send()
+        } else if wet && l.moving {
+            let f = hemorrhage.term.Frame.patch(l.color)
+            hemorrhage.bleed.under(l, what, begin, y, mut f)
+            f.apply()
+        }
+        let k = t.key(if wet && l.moving { 60 } else { 250 })
+        match k {
+            .None => (),
+            .Enter => return .Yes,
+            .Up => {
+                top = if top > 0 { top - 1 } else { 0 }
+                dirty = true
+            }
+            .Down => {
+                top = std.num.min(top + 1, most)
+                dirty = true
+            }
+            .Left => {
+                top = if top > room { top - room } else { 0 }
+                dirty = true
+            }
+            .Right => {
+                top = std.num.min(top + room, most)
+                dirty = true
+            }
+            .Char { c } => {
+                if (c == 'd' || c == 'D') && choice { return .Data }
+                return if c == 'y' || c == 'Y' { .Yes } else { .No }
+            }
+            _ => return .No,
+        }
+    }
+}
+
+fn choose_data(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, home: str, mut plans: Vec<Plan>) needs { hemorrhage.mac.Sys } {
+    let m = hemorrhage.pick.Menu { rows: [], at: 0, top: 0, query: "", note: "", projects: false, title: "your data", one: "item", many: "items", side: 20 }
+    let at: Vec<(u64, u64)> = []
+    for i in 0..plans.len() { for k in 0..plans[i].pieces.len() { if !plans[i].pieces[k].own {
+        let x = plans[i].pieces[k]
+        m.rows.push(hemorrhage.pick.Row { item: at.len(), group: at.len(), place: hemorrhage.view.short(home, x.path).replace("~/Library/", ""), label: plans[i].app.name.clone(), size: x.bytes, kept: 0, age: "", path: hemorrhage.view.short(home, x.path), on: x.on })
+        at.push((i, k))
+    } } }
+    m.rows.sort_by { a, b => a.place.cmp(b.place) }
+    for i in 0..m.rows.len() { m.rows[i].group = i }
+    if !hemorrhage.pick.choose(l, mut t, mut m) { return }
+    for r in m.rows { plans[at[r.item].0].pieces[at[r.item].1].on = r.on }
+}
+
+fn pause_ms(ms: u64) needs { hemorrhage.mac.Sys } { let _ = hemorrhage.mac.Sys.usleep((ms * 1000).to_u32()) }
+
+fn settled(path: str, tries: u64) -> bool needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Fs } {
+    for _ in 0..tries {
+        if pids(hemorrhage.procs.snapshot(false), path).len() == 0 { return true }
+        pause_ms(200)
+    }
+    pids(hemorrhage.procs.snapshot(false), path).len() == 0
+}
+
+fn quit(c: hemorrhage.kit.Ctx, a: hemorrhage.apps.App) -> bool needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Fs, std.sys.Process } {
+    if settled(a.path, 0) { return true }
+    if c.real && hemorrhage.apps.is_id(a.id) {
+        let _ = hemorrhage.tool.run(["/usr/bin/osascript", "-e", "tell application id \"${a.id}\" to quit"], "/", 3)
+        if settled(a.path, 10) { return true }
+    }
+    for how in [15i32, 9i32] {
+        for p in pids(hemorrhage.procs.snapshot(false), a.path) { let _ = hemorrhage.procs.Kernel.kill(p, how) }
+        if settled(a.path, 10) { return true }
+    }
+    settled(a.path, 5)
+}
+
+fn put_away_as(c: hemorrhage.kit.Ctx, boss: hemorrhage.admin.Admin, path: str, forever: bool) -> str needs { hemorrhage.mac.Sys, std.sys.Fs, std.sys.Process } {
+    if hemorrhage.shield.guards(c.home, path[boss.base.len()..path.len()].clone()) && boss.real { return "it's protected" }
+    if forever { if boss.remove(path) { "" } else { "macOS refused" } } else { boss.trash(c.home, path) }
+}
+
+fn put_away(c: hemorrhage.kit.Ctx, path: str, forever: bool) -> bool needs { hemorrhage.mac.Sys, std.sys.Fs, std.sys.Process } {
+    if hemorrhage.shield.guards(c.home, path) { return false }
+    let (dir, name) = hemorrhage.rules.split_last(path)
+    if hemorrhage.shield.guards(c.home, "${hemorrhage.apps.real(dir)}/$name") { return false }
+    if forever { hemorrhage.wipe.destroy(path) } else { hemorrhage.trash.send(c.home, c.real, path) }
+}
+
+fn brew_away(brew: str, a: hemorrhage.apps.App, bytes: u64) -> str needs { std.sys.Fs, std.sys.Process } {
+    let limit: u64 = if bytes > 15000000000 { 900 } else if bytes > 5000000000 { 600 } else { 300 }
+    let got = hemorrhage.tool.run(["/usr/bin/env", "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_ENV_HINTS=1", "NONINTERACTIVE=1", brew.clone(), "uninstall", "--cask", a.token.clone()], "/", limit)
+    let left = hemorrhage.config.is_folder("/opt/homebrew/Caskroom/${a.token}") || hemorrhage.config.is_folder("/usr/local/Caskroom/${a.token}")
+    if left || got.code == -1 { return "Homebrew couldn't remove it. try brew uninstall --cask ${a.token}" }
+    ""
+}
+
+fn remove_one(c: hemorrhage.kit.Ctx, boss: hemorrhage.admin.Admin, w: World, wish: Wish, p: Plan, mut log: hemorrhage.journal.Run, mut out: Outcome) needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let l = c.look
+    let a = p.app
+    let mode = if wish.forever { "permanent" } else { "trash" }
+    let fine = if wish.dry { "dry-run" } else { "ok" }
+    let short = hemorrhage.view.short(c.home, a.path)
+    let whole = p.twin.is_empty() && p.unsure.is_empty()
+    let why = p.why.clone()
+    if why.is_empty() && a.stamp() != a.mark { why = "it changed since the preview" }
+    if why.is_empty() && whole {
+        let again = hemorrhage.apps.copies(c)
+        if !hemorrhage.apps.twin(a, again, out.removed).is_empty() || !again.unsure.is_empty() { why = "a second copy showed up after the preview" }
+    }
+    if why.is_empty() && !wish.dry {
+        if c.real {
+            for x in p.agents { let _ = hemorrhage.tool.run(["/bin/launchctl", "bootout", "gui/${hemorrhage.procs.Kernel.getuid()}", x.clone()], "/", 5) }
+            let _ = hemorrhage.tool.run(["/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "-u", a.path.clone()], "/", 5)
+        }
+        if whole {
+            if c.real && !a.cover { let _ = hemorrhage.tool.run(["/usr/bin/osascript", "-e", "on run a", "-e", "tell application \"System Events\" to if exists login item (item 1 of a) then delete login item (item 1 of a)", "-e", "end run", a.name.clone()], "/", 5) }
+            if !quit(c, a) { out.alive.push(a.name.clone()) }
+        }
+        if a.stamp() != a.mark { why = "it changed since the preview" }
+        if why.is_empty() && !a.token.is_empty() {
+            mode = "permanent"
+            why = brew_away(w.brew, a, p.bytes)
+            if why.is_empty() { out.casks += 1 }
+            if why.is_empty() && hemorrhage.config.exists(a.path) && a.stamp() != a.mark { why = "Homebrew let go of it, but another app is there now" }
+        }
+        if why.is_empty() && p.boss && hemorrhage.config.exists(a.path) { why = put_away_as(c, boss, a.path, wish.forever) }
+        if why.is_empty() && !p.boss && hemorrhage.config.exists(a.path) && (!put_away(c, a.path, wish.forever) || hemorrhage.config.exists(a.path)) { why = if wish.forever { "macOS refused" } else { "it couldn't go to the Trash. nothing was deleted" } }
+    }
+    if !why.is_empty() {
+        hemorrhage.kit.bad(l, "${a.name} stays: $why.")
+        log.row("FAILED", a.path, why)
+        log.audit(mode, p.bytes, "error", a.path)
+        out.failed.push(a.name.clone())
+        return
+    }
+    log.row(if wish.dry { "WOULD REMOVE" } else { "REMOVED" }, a.path, hemorrhage.view.size(p.bytes))
+    log.audit(mode, p.bytes, fine, a.path)
+    if wish.dry { hemorrhage.kit.would(l, "$short, ${hemorrhage.view.size(p.bytes)}") } else { hemorrhage.kit.good(l, "$short, ${hemorrhage.view.size(p.bytes)}") }
+    out.done.push(a.name.clone())
+    out.bytes += p.bytes
+    out.removed.push(a.path.clone())
+    if !whole { return }
+    let keep = ""
+    if !wish.dry {
+        if hemorrhage.config.exists(a.path) { keep = "the app is back" }
+        let again = hemorrhage.apps.copies(c)
+        if !hemorrhage.apps.twin(a, again, out.removed).is_empty() { keep = "another app uses it" } else if !again.unsure.is_empty() { keep = "other copies couldn't be checked" }
+        if c.real { for id in p.inner { if !id.starts_with("com.apple.") && hemorrhage.config.exists("${a.path}/Contents/Library/LoginItems") { let _ = hemorrhage.tool.run(["/bin/launchctl", "bootout", "gui/${hemorrhage.procs.Kernel.getuid()}/$id"], "/", 5) } } }
+    }
+    for x in p.pieces {
+        if !x.on { continue }
+        let name = hemorrhage.view.short(c.home, x.path)
+        let stays = keep.clone()
+        if !wish.dry && stays.is_empty() {
+            let now = ident(x.path)
+            if now.is_empty() { continue }
+            if now != x.mark { stays = "it changed since the preview" }
+            if out.alive.contains(a.name) && x.path.contains("/Library/Caches/") { stays = "the app may still be running" }
+            if stays.is_empty() && !put_away(c, x.path, wish.forever) { stays = "macOS refused" }
+        }
+        log.audit(if wish.forever { "permanent" } else { "trash" }, x.bytes, if stays.is_empty() { fine } else { "error" }, x.path)
+        if !stays.is_empty() {
+            log.row("KEPT", x.path, stays)
+            hemorrhage.kit.bad(l, "$name stays: $stays.")
+            continue
+        }
+        log.row(if wish.dry { "WOULD REMOVE" } else { "REMOVED" }, x.path, hemorrhage.view.size(x.bytes))
+        if wish.dry { hemorrhage.kit.would(l, "$name, ${hemorrhage.view.size(x.bytes)}") } else { hemorrhage.kit.good(l, "$name, ${hemorrhage.view.size(x.bytes)}") }
+        out.removed.push(x.path.clone())
+        out.bytes += x.bytes
+    }
+}
+
+pub fn dock_rows(url_list: Vec<str>, gone: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..url_list.len() {
+        let u = url_list[i].replace("file://", "").replace("%20", " ")
+        let path = if u.ends_with("/") && u.len() > 1 { u[0..u.len() - 1].clone() } else { u }
+        if gone.contains(path) { out.push(i) }
+    }
+    out
+}
+
+fn clear_dock(c: hemorrhage.kit.Ctx, gone: Vec<str>) needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process } {
+    if !c.real { return }
+    let tmp = "${hemorrhage.journal.folder(c.home)}/dock-${hemorrhage.procs.Kernel.getpid()}.plist"
+    if hemorrhage.tool.run(["/usr/bin/defaults", "export", "com.apple.dock", tmp.clone()], "/", 5).code != 0 { return }
+    let list = hemorrhage.plist.get(hemorrhage.plist.load(tmp), "persistent-apps")
+    let urls: Vec<str> = []
+    for i in 0..hemorrhage.plist.count(list) { urls.push(hemorrhage.plist.text(hemorrhage.plist.get(hemorrhage.plist.get(hemorrhage.plist.get(hemorrhage.plist.at(list, i), "tile-data"), "file-data"), "_CFURLString"))) }
+    let rows = dock_rows(urls, gone)
+    let ok = rows.len() > 0
+    let at = rows.len()
+    while at > 0 {
+        at -= 1
+        if hemorrhage.tool.run(["/usr/libexec/PlistBuddy", "-c", "Delete :persistent-apps:${rows[at]}", tmp.clone()], "/", 5).code != 0 { ok = false }
+    }
+    if ok && hemorrhage.tool.run(["/usr/bin/defaults", "import", "com.apple.dock", tmp.clone()], "/", 5).code == 0 { let _ = hemorrhage.tool.run(["/usr/bin/killall", "Dock"], "/", 5) }
+    let _ = hemorrhage.kit.delete_file(tmp)
+}
+
+fn ends_well(text: str, at: u64) -> bool {
+    if at >= text.len() { return true }
+    let b = text.byte(at)
+    b == '/' || b == ' ' || b == '"' || b == '\'' || b == ')' || b == ']' || b == '}' || b == ',' || b == ';' || b == '\n' || b == '\t'
+}
+
+pub fn mentions(line: str, path: str) -> bool {
+    let from: u64 = 0
+    while from + path.len() <= line.len() {
+        let rest = line[from..line.len()].clone()
+        let at = rest.find(path) ?? rest.len()
+        if at >= rest.len() { return false }
+        if ends_well(line, from + at + path.len()) { return true }
+        from += at + 1
+    }
+    false
+}
+
+fn hints(c: hemorrhage.kit.Ctx, gone: Vec<str>, names: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if c.real { for d in ["/usr/local/bin", "/opt/homebrew/bin"] { for n in names { for x in [n.clone(), hemorrhage.pick.lower(n)] {
+        let to = std.sys.Fs.read_link("$d/$x") catch { std.sys.IoError { .. } => continue }
+        for g in gone { if hemorrhage.procs.within(g, to) && !out.contains("$d/$x") { out.push("$d/$x") } }
+    } } } }
+    for f in [".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".profile", ".config/fish/config.fish", ".claude/settings.json", ".claude.json", ".codex/hooks.json", ".codex/config.toml", ".cursor/hooks.json", ".cursor/mcp.json", ".gemini/settings.json"] {
+        let path = "${c.home}/$f"
+        if hemorrhage.kit.stat(path) is .Some(s) {
+            if s.kind != std.sys.FileKind.File || s.len > 1048576 { continue }
+            let all = hemorrhage.kit.text(path).split("\n")
+            for i in 0..all.len() {
+                let hit = false
+                for g in gone {
+                    if mentions(all[i], g) { hit = true }
+                    if hemorrhage.rules.is_inside(c.home, g) {
+                        let tail = g[c.home.len()..g.len()].clone()
+                        for h in ["~", "$$HOME", "$${HOME}"] { if mentions(all[i], "$h$tail") { hit = true } }
+                    }
+                }
+                if hit && out.len() < 12 { out.push("~/$f:${i + 1}") }
+            }
+        }
+    }
+    out
+}
+
+fn act(c: hemorrhage.kit.Ctx, boss: hemorrhage.admin.Admin, w: World, wish: Wish, plans: Vec<Plan>) -> u8 needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let l = c.look
+    let out = Outcome { done: [], failed: [], bytes: 0, removed: [], alive: [], casks: 0, stopped: false }
+    let log = hemorrhage.journal.begin(c.home, "uninstall", wish.dry)
+    hemorrhage.kit.say("\n")
+    for p in plans { remove_one(c, boss, w, wish, p, mut log, mut out) }
+    log.save(out.removed.len(), out.bytes)
+    let kept: u64 = 0
+    for p in plans { if out.done.contains(p.app.name) { kept += p.system.len() } }
+    let tail = if wish.dry { "would go. nothing was deleted." } else if wish.forever { "gone." } else if out.casks > 0 && out.casks == out.done.len() { "removed." } else { "in the Trash. empty it to get the space." }
+    let sum = l.stamp(hemorrhage.view.size(out.bytes))
+    let lines: Vec<str> = ["${if wish.forever && !wish.dry { hemorrhage.bleed.smear(l, sum) } else { sum }} $tail"]
+    if out.done.len() > 0 { lines.push(l.gray("${hemorrhage.view.count(out.done.len(), "app", "apps")}: ${std.text.join(out.done, ", ")}")) }
+    if out.failed.len() > 0 { lines.push("not removed: ${std.text.join(out.failed, ", ")}") }
+    if kept > 0 { lines.push(l.gray("${hemorrhage.view.count(kept, "system file stays", "system files stay")}. hemorrhage never removes those.")) }
+    if out.alive.len() > 0 { lines.push("still running: ${std.text.join(out.alive, ", ")}") }
+    if !wish.dry && out.done.len() > 0 {
+        clear_dock(c, out.removed)
+        let notes = hints(c, out.removed, out.done)
+        if notes.len() > 0 { lines.push(l.gray("still mentioned in ${std.text.join(notes, ", ")}")) }
+        if out.casks > 0 { let _ = hemorrhage.tool.run([w.brew.clone(), "autoremove"], "/", 30) }
+    }
+    hemorrhage.kit.summary(l, if wish.dry { "dry run" } else if out.failed.len() > 0 { "uninstall incomplete" } else { "uninstall complete" }, lines)
+    if out.failed.len() > 0 { 1 } else { 0 }
+}
+
+fn show_list(c: hemorrhage.kit.Ctx, w: World, json: bool, stage: std.sync.Mutex<hemorrhage.stage.Stage>) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let all = apps_of(c, stage)
+    all.sort_by { a, b => hemorrhage.pick.lower(a.name).cmp(hemorrhage.pick.lower(b.name)) }
+    let rows: Vec<str> = []
+    for a in all {
+        let token = ""
+        for k in w.casks { if hemorrhage.apps.real(k.1) == hemorrhage.apps.real(a.path) { token = k.0.clone() } }
+        let size = if a.steam { "Steam" } else if a.bytes == 0 { "?" } else { hemorrhage.view.size(a.bytes) }
+        let call = if token.is_empty() { a.name.clone() } else { token.clone() }
+        if json {
+            let q: Vec<str> = []
+            for f in [("name", a.name.clone()), ("bundle_id", if a.id.is_empty() { "unknown" } else { a.id.clone() }), ("source", if token.is_empty() { "App" } else { "Homebrew" }), ("uninstall_name", call.clone()), ("path", a.path.clone()), ("size", size.clone())] { q.push("${std.json.encode(f.0)}: ${std.json.encode(f.1)}") }
+            rows.push("  {${std.text.join(q, ", ")}}")
+        } else {
+            rows.push("  ${hemorrhage.screen.before(size, 9)}  ${hemorrhage.screen.pad(hemorrhage.screen.clip(a.name, 28), 28)}  ${hemorrhage.screen.pad(hemorrhage.screen.clip(call, 24), 24)}  ${c.look.gray(a.id)}")
+        }
+    }
+    if json { hemorrhage.kit.say("[\n${std.text.join(rows, ",\n")}\n]\n") } else { hemorrhage.kit.say("\n  ${c.look.head("apps")}\n\n${std.text.join(rows, "\n")}\n\n  ${c.look.gray("hemorrhage uninstall NAME uses the third column.")}\n\n") }
+}
+
+fn plan_all(c: hemorrhage.kit.Ctx, w: World, chosen: Vec<hemorrhage.apps.App>, data: Data, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> Vec<Plan> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let all = hemorrhage.apps.copies(c)
+    let p = hemorrhage.procs.snapshot(false)
+    let plans: Vec<Plan> = []
+    for a in chosen { plans.push(prepare(c, hemorrhage.admin.of(c.home, c.real), w, all, p, a, data)) }
+    weigh(c, mut plans, stage)
+    plans
+}
+
+pub fn perform(c: hemorrhage.kit.Ctx, wish: Wish, mut t: hemorrhage.term.Term, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> hemorrhage.kit.Ending needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let l = c.look
+    let show: Option<hemorrhage.screen.Look> = if std.tasks.Tasks.width() > 1 && !wish.list { .Some(l) } else { .None }
+    let _ = stage.with { mut st => st.clock(true) }
+    let ((w, all), halted) = hemorrhage.screen.during(show, "uninstall", "looking for apps", stage) { (world(c), if wish.list { [] } else { apps_of(c, stage) }) }
+    if halted { return .Left { note: "nothing was removed." } }
+    if wish.list {
+        t.close()
+        show_list(c, w, wish.json, stage)
+        return .Done { code: 0 }
+    }
+    if all.len() == 0 {
+        t.close()
+        hemorrhage.kit.summary(l, "uninstall", ["no apps found."])
+        return .Done { code: 0 }
+    }
+    let chosen: Vec<hemorrhage.apps.App> = []
+    if wish.words.len() > 0 {
+        let (hit, bad) = match_words(c.home, all, wish.words, w.casks)
+        if hit.len() == 0 {
+            t.close()
+            for b in bad { hemorrhage.kit.complain("$b.") }
+            return .Done { code: 1 }
+        }
+        for i in hit { chosen.push(all[i].clone()) }
+    } else {
+        let m = menu_of(c.home, all, w.casks, c.now)
+        if !hemorrhage.pick.choose(l, mut t, mut m) { return .Left { note: "nothing was removed." } }
+        for r in m.rows { if r.on { chosen.push(all[r.item].clone()) } }
+        if chosen.len() == 0 { return .Left { note: "nothing was removed." } }
+    }
+    let _ = stage.with { mut st => st.clock(true) }
+    let (plans, quit) = hemorrhage.screen.during(show, "uninstall", "looking for files these apps left", stage) { plan_all(c, w, chosen, wish.data, stage) }
+    if quit { return .Left { note: "nothing was removed." } }
+    if total(plans).1 == 0 {
+        t.close()
+        hemorrhage.kit.say("\n")
+        for p in plans { hemorrhage.kit.bad(l, "${p.app.name} stays: ${p.why}.") }
+        hemorrhage.kit.say("\n")
+        return .Done { code: 1 }
+    }
+    loop {
+        match review(l, mut t, c.home, plans, wish) {
+            .Yes => break,
+            .No => return .Left { note: "nothing was removed." },
+            .Data => choose_data(l, mut t, c.home, mut plans),
+        }
+    }
+    let boss = hemorrhage.admin.of(c.home, c.real)
+    let need = ""
+    for p in plans { if p.why.is_empty() && (p.boss || !p.app.token.is_empty()) { need = if need.is_empty() { p.app.name.clone() } else { "$need, ${p.app.name}" } } }
+    if !need.is_empty() && !wish.dry {
+        let said = boss.ask(l, mut t, "uninstall", "removing $need needs your password.", false)
+        if said == hemorrhage.admin.Answer.Cancel { return .Left { note: "nothing was removed." } }
+        if said != hemorrhage.admin.Answer.Yes {
+            t.close()
+            hemorrhage.kit.summary(l, "uninstall", ["the password didn't work. nothing was removed."])
+            return .Done { code: 1 }
+        }
+    }
+    t.close()
+    let code = act(c, boss, w, wish, plans)
+    boss.end()
+    .Done { code }
+}
+
+pub fn print(c: hemorrhage.kit.Ctx, wish: Wish, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> u8 needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let w = world(c)
+    if wish.list {
+        show_list(c, w, true, stage)
+        return 0
+    }
+    if !wish.dry {
+        hemorrhage.kit.complain("uninstall needs a terminal, so you can confirm. nothing was removed.")
+        return 1
+    }
+    if wish.words.len() == 0 {
+        hemorrhage.kit.complain("name an app, or use --list to see them.")
+        return 1
+    }
+    let all = apps_of(c, stage)
+    let (hit, bad) = match_words(c.home, all, wish.words, w.casks)
+    for b in bad { hemorrhage.kit.complain("$b.") }
+    if hit.len() == 0 { return 1 }
+    let chosen: Vec<hemorrhage.apps.App> = []
+    for i in hit { chosen.push(all[i].clone()) }
+    let plans = plan_all(c, w, chosen, wish.data, stage)
+    hemorrhage.kit.say("\n")
+    for x in lines(c.look, c.home, plans, wish.forever, 120) { hemorrhage.kit.say("  $x\n") }
+    act(c, hemorrhage.admin.of(c.home, c.real), w, wish, plans)
+}

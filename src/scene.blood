@@ -1,0 +1,173 @@
+namespace hemorrhage.scene
+
+pub const WGSL: str = r#"const HUB: vec2f = vec2f(0.0, 0.24);
+const PIVOT: vec2f = vec2f(0.44, -0.62);
+
+fn turn(p: vec2f, a: f32) -> vec2f {
+  let c = cos(a);
+  let s = sin(a);
+  return vec2f(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+fn plate(p: vec3f, r: f32, low: f32, high: f32) -> f32 {
+  let d = vec2f(length(p.xy) - r, abs(p.z - (low + high) * 0.5) - (high - low) * 0.5);
+  return min(max(d.x, d.y), 0.0) + length(max(d, vec2f(0.0)));
+}
+
+fn cone(p: vec3f, a: vec3f, b: vec3f, ra: f32, rb: f32) -> f32 {
+  let d = b - a;
+  let h = clamp(dot(p - a, d) / dot(d, d), 0.0, 1.0);
+  return length(p - a - d * h) - mix(ra, rb, h);
+}
+
+fn seek(t: f32) -> f32 {
+  let u = t * mix(0.45, 2.6, frame.dpr);
+  let k = floor(u);
+  return mix(hash11(k + 3.0), hash11(k + 4.0), smoothstep(0.0, 0.45, fract(u)));
+}
+
+fn head(t: f32) -> vec2f {
+  let a = 2.026 - 0.30 - 0.30 * seek(t);
+  return PIVOT + 0.90 * vec2f(cos(a), sin(a));
+}
+
+fn shell(p: vec3f) -> f32 {
+  let q = abs(p) - vec3f(0.70, 0.96, 0.05);
+  let box = length(max(q, vec3f(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0) - 0.05;
+  let bay = min(length(p.xy - HUB) - 0.675, sd_round_box(p.xy - vec2f(0.16, -0.60), vec2f(0.47, 0.27), 0.12));
+  return max(box, -max(bay, 0.0 - p.z));
+}
+
+fn drive(p: vec3f, t: f32) -> f32 {
+  var d = shell(p);
+  let c = vec3f(p.xy - HUB, p.z);
+  d = min(d, plate(c, 0.635, 0.015, 0.045));
+  d = min(d, plate(c, 0.17, 0.0, 0.085) - 0.008);
+  let h = head(t);
+  let q = vec3f(p.xy, p.z * 1.5);
+  d = min(d, cone(q, vec3f(PIVOT, 0.15), vec3f(h, 0.13), 0.062, 0.020));
+  d = min(d, plate(vec3f(p.xy - PIVOT, p.z), 0.12, 0.0, 0.13) - 0.008);
+  let back = turn(p.xy - PIVOT, -atan2(h.y - PIVOT.y, h.x - PIVOT.x));
+  d = min(d, max(sd_round_box(back - vec2f(-0.17, 0.0), vec2f(0.13, 0.15), 0.05), abs(p.z - 0.05) - 0.04));
+  let s = vec3f(abs(p.x) - 0.655, abs(p.y) - 0.915, p.z);
+  return min(d, plate(s, 0.045, 0.0, 0.112));
+}
+
+fn drip(p: vec3f, t: f32) -> f32 {
+  let flow = frame.pointer.y;
+  if (flow <= 0.0) { return 9.0; }
+  let period = mix(3.4, 0.85, clamp(flow, 0.0, 1.0));
+  let u = fract(t / period) * period;
+  let grow = period * 0.6;
+  let e = smoothstep(0.0, grow, u);
+  let gone = max(u - grow, 0.0);
+  let q = p - vec3f(-0.30, -0.985, 0.02);
+  let len = 0.20 * e * exp(-gone * 9.0);
+  var d = cone(q, vec3f(0.0, 0.03, 0.0), vec3f(0.0, -len, 0.0), 0.05, 0.016 + 0.022 * e * step(u, grow));
+  if (u > grow) {
+    let y = -0.20 - 2.6 * gone * gone;
+    d = min(d, cone(q, vec3f(0.0, y, 0.0), vec3f(0.0, y + 0.085, 0.0), 0.040, 0.006));
+  }
+  return d;
+}
+
+fn waste(p: vec2f, t: f32) -> f32 {
+  let r = length(p);
+  let ring = (r - 0.205) / 0.084;
+  let k = floor(ring);
+  if (k < 0.0 || k > 4.0) { return 0.0; }
+  let count = 8.0 + 3.0 * k;
+  let a = fract(atan2(p.y, p.x) / TAU - t * mix(0.10, 0.42, frame.dpr)) * count;
+  let on = step(hash12(vec2f(k * 7.0 + 2.0, floor(a) + 11.0)), frame.pointer.x);
+  return on * step(0.24, fract(ring)) * step(0.09, fract(a));
+}
+
+fn shade(uv: vec2f, px: vec2f) -> vec4f {
+  var q = aspect_uv(px);
+  let t = frame.time;
+  let wide = frame.resolution.x / frame.resolution.y;
+  let shift = select(0.0, -wide * 0.5 + 0.45, frame.dpr > 0.5 && wide > 1.15);
+  q -= vec2f(shift, 0.05);
+  let yaw = 0.20 + 0.16 * sin(t * 0.45);
+  let tip = 0.26 + 0.05 * sin(t * 0.37 + 1.0);
+  let ro3 = vec3f(0.0, 0.0, 5.0);
+  let rd3 = normalize(vec3f(q, -1.96));
+  let a = turn(ro3.yz, tip);
+  let b = turn(rd3.yz, tip);
+  let ax = turn(vec2f(ro3.x, a.y), yaw);
+  let bx = turn(vec2f(rd3.x, b.y), yaw);
+  let ro = vec3f(ax.x, a.x, ax.y);
+  let rd = vec3f(bx.x, b.x, bx.y);
+  var s = 3.2;
+  var hit = 0;
+  for (var i = 0; i < 90; i++) {
+    let p = ro + rd * s;
+    let d = drive(p, t);
+    let w = drip(p, t);
+    if (w < 0.002) { hit = 2; break; }
+    if (d < 0.002) { hit = 1; break; }
+    s += min(d, w) * 0.9;
+    if (s > 7.5) { break; }
+  }
+  var tone = 0.0;
+  var red = 0.0;
+  if (hit == 2) { red = 1.0; }
+  if (hit == 1) {
+    let p = ro + rd * s;
+    let e = vec2f(0.002, -0.002);
+    let n = normalize(e.xyy * drive(p + e.xyy, t) + e.yyx * drive(p + e.yyx, t) + e.yxy * drive(p + e.yxy, t) + e.xxx * drive(p + e.xxx, t));
+    let key = normalize(vec3f(-0.55, 0.65, 0.62));
+    let lit = clamp(dot(n, key), 0.0, 1.0);
+    let spec = pow(clamp(dot(reflect(rd, n), key), 0.0, 1.0), 18.0);
+    let c = p.xy - HUB;
+    let r = length(c);
+    tone = 0.10 + 0.62 * pow(lit, 1.6) + 0.6 * spec - 0.08 * smoothstep(0.6, -1.0, p.y - p.x * 0.5);
+    if (n.z < 0.92 && abs(p.z) < 0.115 && p.z > 0.0) { tone += 0.35; }
+    if (n.z > 0.8 && r < 0.63 && p.z > 0.03 && p.z < 0.06) {
+      let g = atan2(c.y, c.x);
+      let sheen = pow(abs(cos(g - 0.95 + rd.x * 1.5)), 10.0) + 0.55 * pow(abs(cos(g - 2.45)), 26.0);
+      tone = 0.17 + 0.85 * sheen * smoothstep(0.12, 0.30, r) - 0.10 * step(0.5, fract((r - 0.205) / 0.042));
+      if (r > 0.605) { tone = 0.95; }
+      let reach = distance(p.xy, PIVOT + clamp(dot(p.xy - PIVOT, normalize(head(t) - PIVOT)), 0.0, 0.92) * normalize(head(t) - PIVOT) + vec2f(0.035, -0.04));
+      tone *= smoothstep(0.03, 0.10, reach);
+      red = waste(c, t) * step(0.045, reach);
+      if (red > 0.5) { tone = 0.0; }
+    } else if (p.z < 0.012 && n.z > 0.8) {
+      tone = 0.0;
+    }
+    if (p.z > 0.092 && n.z > 0.8 && abs(abs(p.x) - 0.655) < 0.06 && abs(abs(p.y) - 0.915) < 0.06) {
+      let k = vec2f(abs(p.x) - 0.655, abs(p.y) - 0.915);
+      tone = select(0.85, 0.02, length(k) > 0.045 || abs(k.x + k.y) < 0.012);
+    }
+    if (p.z > 0.07 && r < 0.18) {
+      tone = 0.62 + 0.3 * lit;
+      let g = fract(atan2(c.y, c.x) / TAU * 6.0 - t * mix(0.10, 0.42, frame.dpr) * 6.0) - 0.5;
+      if (length(vec2f(r - 0.115, g * r * TAU / 6.0)) < 0.020 || abs(r - 0.055) < 0.009) { tone = 0.0; }
+    }
+    if (distance(p.xy, PIVOT) < 0.12 && p.z > 0.1) { tone = select(0.62, 0.0, abs(distance(p.xy, PIVOT) - 0.05) < 0.012); }
+  }
+  let h = vec3f(head(t), 0.11);
+  let hx = turn(vec2f(h.x, h.z), -yaw);
+  let hy = turn(vec2f(h.y, hx.y), -tip);
+  let at = vec2f(hx.x, hy.x) * 1.96 / (5.0 - hy.y);
+  let dot1 = distance(q, at);
+  if (dot1 < 0.034) { tone = 0.0; red = 0.0; }
+  if (dot1 < 0.017 || abs(dot1 - 0.030) < 0.005) { red = 1.0; }
+  if (shift != 0.0) {
+    let goal = vec2f(wide * 0.5 - shift, 0.165 - 0.05);
+    let u = clamp((q.x - at.x - 0.03) / (goal.x - at.x - 0.03), 0.0, 1.0);
+    let y = mix(at.y, goal.y, smoothstep(0.0, 1.0, u));
+    let slope = (goal.y - at.y) * 6.0 * u * (1.0 - u) / (goal.x - at.x);
+    let off = abs(q.y - y) / sqrt(1.0 + slope * slope);
+    if (q.x > at.x + 0.03) {
+      if (off < 0.013) { tone = 0.0; }
+      if (off < 0.0055) {
+        red = 1.0;
+        let z = fract(t * 0.8) * 1.3 - 0.15;
+        if (abs(u - z) < 0.06) { red = 0.0; tone = 1.0; }
+      }
+    }
+  }
+  return vec4f(clamp(tone, 0.0, 1.0) * frame.seed, red * frame.seed, 0.0, 1.0);
+}
+"#

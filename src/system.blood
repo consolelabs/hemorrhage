@@ -1,0 +1,579 @@
+namespace hemorrhage.system
+
+pub const TAG: str = "system:"
+
+pub struct Entry { path: str, key: str, bytes: u64, changed: i64, boss: bool, dir: bool, lost: str = "" }
+
+pub struct Thing { label: str, root: str, all: Vec<Entry> }
+
+struct Rule { label: str, root: str, how: Vec<str>, age: Vec<str> = [], dirs: bool = false, newest: bool = false, quiet: u64 = 0, sudo: bool = true, whole: bool = false }
+
+const WALLPAPER: str = "Stale wallpaper downloads"
+
+const SHAPE: str = "%d:%i:%z:%m|%m|%b|%N"
+
+fn either(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["("]
+    for i in 0..names.len() {
+        if i > 0 { out.push("-o") }
+        out.push("-name")
+        out.push(names[i].clone())
+    }
+    out.push(")")
+    out
+}
+
+fn files(label: str, root: str, deep: u64, names: Vec<str>, age: Vec<str>) -> Rule {
+    let how: Vec<str> = ["-mindepth", "1", "-maxdepth", "$deep", "-type", "f"]
+    if names.len() > 0 { for w in either(names) { how.push(w.clone()) } }
+    for w in age { how.push(w.clone()) }
+    Rule { label: label.clone(), root: root.clone(), how, age: age.clone() }
+}
+
+fn rules() -> Vec<Rule> {
+    let week: Vec<str> = ["-mtime", "+7"]
+    let out: Vec<Rule> = []
+    out.push(files("System caches", "/Library/Caches", 5, ["*.cache", "*.tmp", "*.log"], week))
+    out.push(files("System crash reports", "/Library/Logs/DiagnosticReports", 1, [], week))
+    out.push(files("System logs", "/private/var/log", 3, ["*.log", "*.gz", "*.asl"], week))
+    out.push(files("Adobe system logs", "/Library/Logs/Adobe", 5, [], week))
+    out.push(files("Creative Cloud system logs", "/Library/Logs/CreativeCloud", 5, [], week))
+    out.push(files("Adobe cleaner log", "/Library/Logs", 1, ["adobegc.log"], week))
+    out.push(files("System diagnostic logs", "/private/var/db/diagnostics", 5, [], week))
+    out.push(files("System diagnostic traces", "/private/var/db/DiagnosticPipeline", 5, [], week))
+    out.push(files("Power logs", "/private/var/db/powerlog", 5, [], ["-mtime", "+7", "!", "-ipath", "*/PerfPowerTelemetry/*/Current*"]))
+    out.push(files("Memory exception reports", "/private/var/db/reportmemoryexception/MemoryLimitViolations", 5, [], ["-mtime", "+30"]))
+    out.push(files(WALLPAPER, "/private/var/folders/zz", 12, ["CFNetworkDownload_*.tmp"], ["-path", "*/T/*com.apple.idleassetsd/*", "-mmin", "+60"]))
+    let graphics: Vec<str> = ["-maxdepth", "8", "-type", "d", "(", "-depth", "3", "!", "-name", "C", ")", "-prune", "-o", "-type", "d"]
+    for w in either(["com.apple.gpuarchiver", "com.apple.metal", "com.apple.metalfe"]) { graphics.push(w.clone()) }
+    for w in ["-path", "*/C/*/*"] { graphics.push(w.clone()) }
+    out.push(Rule { label: "Graphics caches", root: "/private/var/folders", how: graphics, dirs: true, quiet: 1440, sudo: false })
+    let docs: Vec<str> = ["-mindepth", "1", "-maxdepth", "1", "!", "-type", "l", "-name", "DeveloperDocumentation*.index"]
+    out.push(Rule { label: "Old Xcode documentation", root: "/Library/Developer/Xcode/DocumentationCache", how: docs, dirs: true, newest: true, whole: true })
+    let sims: Vec<str> = ["-mindepth", "1", "-maxdepth", "1", "!", "-type", "l"]
+    out.push(Rule { label: "Xcode Simulator system cache", root: "/Library/Developer/CoreSimulator/Caches", how: sims, dirs: true, whole: true })
+    out
+}
+
+pub fn read_line(line: str) -> Option<Entry> {
+    let part = line.split("|")
+    if part.len() < 4 || part[0].count(":") != 3 { return .None }
+    let at = part[0].len() + part[1].len() + part[2].len() + 3
+    let path = line[at..line.len()].clone()
+    if !path.starts_with("/") { return .None }
+    let changed = std.num.parse_i64(part[1]) ?? -1
+    let blocks = std.num.parse_i64(part[2]) ?? -1
+    if changed < 0 || blocks < 0 { return .None }
+    .Some(Entry { path, key: part[0].clone(), bytes: blocks.to_u64() * 512, changed, boss: false, dir: false })
+}
+
+pub fn is_kept(names: hemorrhage.shield.Names, home: str, list: Vec<str>, base: str, full: str, dir: bool) -> bool needs { std.sys.Fs } {
+    let path = full[base.len()..full.len()].clone()
+    if hemorrhage.guard.listed(list, path) || !hemorrhage.shield.is_plain(path) || path.contains("com.apple.e5rt.e5bundlecache") || hemorrhage.config.exists("$full/com.apple.e5rt.e5bundlecache") { return true }
+    let seen = path.clone()
+    for r in ["diagnostics", "DiagnosticPipeline", "powerlog", "reportmemoryexception"] {
+        let root = "/private/var/db/$r/"
+        if path.starts_with(root) { seen = "/private/var/log/${path[root.len()..path.len()]}" }
+    }
+    if dir { hemorrhage.shield.guards(home, seen) } else { names.protects(home, seen) }
+}
+
+pub fn is_wallpaper(path: str) -> bool {
+    let root = "/private/var/folders/zz/"
+    if !path.starts_with(root) { return false }
+    let f = path[root.len()..path.len()].clone().split("/")
+    if f.len() < 4 || f[1] != "T" { return false }
+    let at: u64 = if f[2] == "com.apple.idleassetsd" { 2 } else if f[3] == "com.apple.idleassetsd" { 3 } else { 0 }
+    at > 0 && f.len() > at + 1 && f.len() - at - 1 <= 5
+}
+
+fn is_idle_data(a: hemorrhage.admin.Admin, path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let words: Vec<str> = ["/usr/sbin/lsof", "-F", "n", "--"]
+    let base = path.clone()
+    for e in ["-wal", "-shm", "-journal"] { if base.ends_with(e) { base = base[0..base.len() - e.len()].clone() } }
+    for e in ["", "-wal", "-shm"] { if hemorrhage.config.exists("$base$e") { words.push("$base$e") } }
+    if words.len() == 4 { words.push(path.clone()) }
+    let got = a.run(words, 10)
+    got.code == 1 && got.out.is_empty() && got.err.is_empty()
+}
+
+fn sized(a: hemorrhage.admin.Admin, sudo: bool, path: str) -> u64 needs { std.sys.Process } {
+    let words: Vec<str> = ["/usr/bin/du", "-skPx", path.clone()]
+    let got = if sudo { a.run(words, 60) } else { hemorrhage.tool.run(words, "/", 60) }
+    (std.num.parse_i64(got.out.split("\t")[0].trim()) ?? 0).to_u64() * 1024
+}
+
+fn look(a: hemorrhage.admin.Admin, sudo: bool, words: Vec<str>, seconds: u64) -> hemorrhage.tool.Got needs { std.sys.Process } { if sudo { a.run(words, seconds) } else { hemorrhage.tool.run(words, "/", seconds) } }
+
+fn one(a: hemorrhage.admin.Admin, r: Rule, names: hemorrhage.shield.Names, home: str, list: Vec<str>) -> Thing needs { hemorrhage.mac.Sys, std.sys.Fs, std.sys.Process } {
+    let out = Thing { label: r.label.clone(), root: r.root.clone(), all: [] }
+    let root = "${a.base}${r.root}"
+    if hemorrhage.admin.facts(root) is .Some(f) { if !f.dir || f.link { return out } } else { return out }
+    let words: Vec<str> = ["/usr/bin/find", "-x", root.clone()]
+    for w in r.how { words.push(w.clone()) }
+    for w in ["!", "-path", "*\n*", "-exec", "/usr/bin/stat", "-f", SHAPE.clone(), "{}", "+"] { words.push(w.clone()) }
+    let got = look(a, r.sudo, words, 60)
+    if got.code != 0 { return out }
+    let all: Vec<Entry> = []
+    for line in got.out.split("\n") { if read_line(line) is .Some(e) { if e.path.starts_with("$root/") { all.push(e.clone()) } } }
+    if r.newest {
+        let top: i64 = 0
+        for e in all { top = std.num.max(top, e.changed) }
+        let old: Vec<Entry> = []
+        for e in all { if e.changed < top { old.push(e.clone()) } }
+        all = move old
+    }
+    let known: Map<str, bool> = Map.new()
+    for e in all {
+        let x = e.clone()
+        if is_kept(names, home, list, a.base, x.path, r.dirs) || (r.whole && names.protects(home, x.path[a.base.len()..x.path.len()].clone())) { continue }
+        if r.label == WALLPAPER && !is_wallpaper(x.path[a.base.len()..x.path.len()].clone()) { continue }
+        if !r.dirs && hemorrhage.clean.is_data(x.path) && !is_idle_data(a, x.path) { continue }
+        x.boss = a.locked(x.path, mut known)
+        if !x.boss && !a.mine(x.path) { continue }
+        x.dir = r.dirs
+        if r.quiet > 0 && !is_untouched(a, x.boss, x.path, r.quiet) { continue }
+        if x.dir { x.bytes = sized(a, x.boss, x.path) }
+        out.all.push(move x)
+    }
+    let many: u64 = 0
+    for e in out.all { if e.boss && !e.dir { many += 1 } }
+    if many > 4096 {
+        let kept: Vec<Entry> = []
+        for e in out.all { if !e.boss { kept.push(e.clone()) } }
+        out.all = move kept
+    }
+    out
+}
+
+fn is_untouched(a: hemorrhage.admin.Admin, boss: bool, path: str, minutes: u64) -> bool needs { std.sys.Process } {
+    let fresh = look(a, boss, ["/usr/bin/find", "-x", path.clone(), "-type", "f", "-mmin", "-$minutes", "-print", "-quit"], 10)
+    fresh.code == 0 && fresh.out.is_empty()
+}
+
+fn nobody_runs(p: hemorrhage.procs.Procs, app: str) -> bool {
+    if p.all.len() < 5 { return false }
+    for q in p.all {
+        if q.path.contains(app) || q.start.contains(app) { return false }
+        for w in q.args { if w.contains(app) { return false } }
+    }
+    true
+}
+
+fn is_still_free(a: hemorrhage.admin.Admin, t: Thing, e: Entry) -> bool needs { hemorrhage.procs.Kernel, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    for r in rules() {
+        if r.label != t.label || r.root != t.root { continue }
+        if r.whole { return is_quiet(a) }
+        if r.quiet > 0 { return is_untouched(a, e.boss, e.path, r.quiet) }
+    }
+    !t.root.starts_with("/Applications/") || (no_update_waits(a) && nobody_runs(hemorrhage.procs.snapshot(false), t.root))
+}
+
+fn agents_in(dir: str, deep: u64, mut out: Vec<str>) -> bool needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return false }
+    for e in all {
+        if e.name.ends_with(".plist") { out.push(e.name[0..e.name.len() - 6].clone()) }
+        if e.kind == std.sys.FileKind.Dir && (deep > 8 || !agents_in("$dir/${e.name}", deep + 1, mut out)) { return false }
+    }
+    true
+}
+
+pub fn agent_names(dirs: Vec<str>) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for d in dirs {
+        if hemorrhage.config.is_missing(d) { continue }
+        if !agents_in(d, 0, mut out) { return .None }
+    }
+    .Some(out)
+}
+
+pub fn xcode_is_quiet(p: hemorrhage.procs.Procs) -> bool {
+    if p.all.len() < 5 { return false }
+    for n in ["Xcode", "Simulator", "xcodebuild", "xctest", "XCTRunner", "simctl", "XCBBuildService", "swift-frontend"] { if p.running(n) { return false } }
+    for q in p.all { for w in q.args { if w.contains("XCTest") || w.contains("com.apple.dt.XCTest") { return false } } }
+    true
+}
+
+fn no_booted(real: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !real { return true }
+    if !hemorrhage.tools.simctl_is_ready() { return false }
+    let got = hemorrhage.tool.run(["/usr/bin/xcrun", "simctl", "list", "devices", "booted", "-j"], "/", 20)
+    got.code == 0 && !got.out.contains("\"udid\"") && got.out.contains("\"devices\"")
+}
+
+const VENDORS: str = "mdm,jamf,crowdstrike,sentinel,carbonblack,defender,eset,sophos,littlesnitch,tailscale,wireguard,protonvpn,nordvpn,mullvad,surge,clash,mihomo,puppet,com.google.santa,northpolesec,objective-see,kandji,mosyle,addigy,intune,malwarebytes,avast,avg,kaspersky,intego,trendmicro,com.alibaba.security.,teamviewer,paloaltonetworks,com.cisco.,symantec,broadcom,com.microsoft.,homebrew.,sh.brew.,sogou,west2online,nektony,i4tools,macpaw,wireshark,us.zoom.,it.remote.,com.docker.,netbird,opencore"
+
+const PACKAGED: str = "/usr/local/bin/,/usr/local/sbin/,/opt/homebrew/,/usr/bin/,/usr/sbin/,/bin/,/sbin/,/usr/libexec/,/Volumes/,/System/"
+
+pub fn is_spared(label: str, program: str) -> bool {
+    let low = "${hemorrhage.pick.lower(label)} ${hemorrhage.pick.lower(program)}"
+    for v in VENDORS.split(",") { if low.contains(v) { return true } }
+    false
+}
+
+pub fn is_plain_program(path: str) -> bool {
+    if !path.starts_with("/") || path.starts_with("/.") || path.contains("//") || path.contains("/./") || path.contains("/../") || path.ends_with("/..") || path.ends_with("/.") { return false }
+    let low = hemorrhage.pick.lower(path)
+    if low.starts_with("/system/volumes/data/") { low = low[20..low.len()].clone() }
+    for p in PACKAGED.split(",") { if low.starts_with(hemorrhage.pick.lower(p)) { return false } }
+    !(low.starts_with("/library/privilegedhelpertools/") && low.contains(".app/contents/macos/"))
+}
+
+pub fn maker(label: str) -> str {
+    let part = label.split(".")
+    if part.len() < 3 { "" } else { hemorrhage.pick.lower("${part[0]}.${part[1]}") }
+}
+
+pub fn nothing_named(id: str) -> bool needs { std.sys.Process } {
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_' || b == '*') { return false }
+    }
+    let works = hemorrhage.tool.run(["/usr/bin/mdfind", "kMDItemCFBundleIdentifier == 'com.apple.finder'"], "/", 10)
+    if works.code != 0 || !"\n${works.out}\n".contains("\n/System/Library/CoreServices/Finder.app\n") { return false }
+    let hit = hemorrhage.tool.run(["/usr/bin/mdfind", "kMDItemCFBundleIdentifier == '$id'c"], "/", 10)
+    hit.code == 0 && hit.out.trim().is_empty()
+}
+
+fn unknown_maker(who: str, names: Vec<str>, all: hemorrhage.apps.Copies, real: bool) -> bool needs { std.sys.Process } {
+    if who.is_empty() || !all.unsure.is_empty() { return false }
+    for a in all.all { if "${hemorrhage.pick.lower(a.id)}.".starts_with("$who.") { return false } }
+    for n in names { if "${hemorrhage.pick.lower(n)}.".starts_with("$who.") { return false } }
+    !real || (nothing_named(who) && nothing_named("$who.*"))
+}
+
+fn is_shipped(id: str, all: hemorrhage.apps.Copies) -> bool needs { std.sys.Fs } {
+    for a in all.all { for d in ["LaunchServices", "LaunchDaemons", "LaunchAgents"] { if hemorrhage.config.exists("${a.path}/Contents/Library/$d/$id") { return true } } }
+    false
+}
+
+fn helper_id(path: str) -> str needs { hemorrhage.plist.Objects } {
+    let inner = path.find("/Contents/MacOS/") ?? 0
+    if inner > 0 { return hemorrhage.clean.bundle_id(path[0..inner].clone()) }
+    let name = hemorrhage.rules.split_last(path).1
+    if name.ends_with(".bundle") { hemorrhage.clean.bundle_id(path) } else { name }
+}
+
+fn is_lost(a: hemorrhage.admin.Admin, real: str) -> bool needs { std.sys.Fs, std.sys.Process } { a.run(["/bin/test", "-e", real.clone()], 5).code == 1 && a.run(["/bin/test", "-L", real.clone()], 5).code == 1 && a.ready() }
+
+fn is_still_lost(c: hemorrhage.kit.Ctx, a: hemorrhage.admin.Admin, e: Entry) -> bool needs { hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process } {
+    if !e.lost.is_empty() { return is_lost(a, e.lost) }
+    if e.path.ends_with(".plist") { return true }
+    let name = hemorrhage.pick.lower(hemorrhage.rules.split_last(e.path).1)
+    for d in ["${a.base}/Library/LaunchDaemons", "${a.base}/Library/LaunchAgents", "${c.home}/Library/LaunchAgents"] {
+        if hemorrhage.config.is_missing(d) { continue }
+        for x in std.sys.Fs.list(d) catch { std.sys.IoError { .. } => return false } {
+            if !x.name.ends_with(".plist") { continue }
+            let info = hemorrhage.plist.load("$d/${x.name}")
+            if info == 0 || all_text(info).contains(name) { return false }
+        }
+    }
+    true
+}
+
+fn is_open_kind(id: str) -> bool { id.starts_with("com.") || id.starts_with("org.") || id.starts_with("net.") || id.starts_with("io.") }
+
+fn signed(path: str, real: bool) -> bool needs { std.sys.Process } {
+    !real || hemorrhage.tool.run(["/usr/bin/codesign", "-v", "-R=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists", path.clone()], "/", 15).code == 0
+}
+
+struct Service { path: str, program: str, text: str, file: bool }
+
+fn all_text(info: u64) -> str needs { hemorrhage.plist.Objects } {
+    let args = hemorrhage.plist.get(info, "ProgramArguments")
+    let out = hemorrhage.pick.lower(hemorrhage.plist.text(hemorrhage.plist.get(info, "Program")))
+    for i in 0..hemorrhage.plist.count(args) { out.push("\n${hemorrhage.pick.lower(hemorrhage.plist.text(hemorrhage.plist.at(args, i)))}") }
+    out
+}
+
+fn place_of(a: hemorrhage.admin.Admin, path: str) -> str needs { std.sys.Process } {
+    let got = a.run(["/usr/bin/stat", "-L", "-f", "%d:%i", path.clone()], 5)
+    if got.code == 0 { got.out.trim() } else { "" }
+}
+
+fn services(c: hemorrhage.kit.Ctx, a: hemorrhage.admin.Admin, names: hemorrhage.shield.Names, list: Vec<str>) -> Vec<Thing> needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let out: Vec<Thing> = []
+    let jobs: Vec<Service> = []
+    let owners: Vec<str> = []
+    let sure = true
+    let tools = "${a.base}/Library/PrivilegedHelperTools"
+    for d in ["/Library/LaunchDaemons", "/Library/LaunchAgents", "${c.home}/Library/LaunchAgents"] {
+        let dir = if d.starts_with(c.home) { d.clone() } else { "${a.base}$d" }
+        if !hemorrhage.config.exists(dir) { continue }
+        let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return out }
+        for e in all {
+            if !e.name.ends_with(".plist") { continue }
+            let path = "$dir/${e.name}"
+            let info = hemorrhage.plist.load(path)
+            let given = hemorrhage.plist.get(info, "Program")
+            let program = hemorrhage.plist.text(given)
+            let odd = given != 0 && program.is_empty()
+            if given == 0 { program = hemorrhage.plist.text(hemorrhage.plist.at(hemorrhage.plist.get(info, "ProgramArguments"), 0)) }
+            if info == 0 || odd || !program.starts_with("/") { sure = false }
+            let known = !odd && program.starts_with("/")
+            if d.ends_with("/LaunchAgents") { owners.push(e.name[0..e.name.len() - 6].clone()) }
+            jobs.push(Service { path, program: if known { program } else { "" }, text: all_text(info), file: e.kind == std.sys.FileKind.File && known })
+        }
+    }
+    for d in ["${a.base}/Library/LaunchAgents", "${c.home}/Library/LaunchAgents"] {
+        if hemorrhage.config.is_missing(d) { continue }
+        for e in std.sys.Fs.list(d) catch { std.sys.IoError { .. } => return out } {
+            if e.kind != std.sys.FileKind.Dir { continue }
+            let below: Vec<str> = []
+            if !agents_in("$d/${e.name}", 1, mut below) { return out }
+            for x in below { owners.push(x.clone()) }
+        }
+    }
+    let found: Vec<(str, str)> = []
+    let lost: Map<str, str> = Map.new()
+    for j in jobs {
+        let name = hemorrhage.rules.split_last(j.path).1
+        let label = name[0..name.len() - 6].clone()
+        if !j.file || j.path.starts_with(c.home) && !j.path.starts_with("${c.home}/disk/") || label.starts_with("com.apple.") || is_spared(label, j.program) || !is_plain_program(j.program) || maker(label).is_empty() { continue }
+        let real = "${a.base}${j.program}"
+        let helper = ""
+        if hemorrhage.admin.facts(real).is_some() {
+            if !real.starts_with("$tools/") || !signed(real, a.real) { continue }
+            helper = helper_id(real)
+            if !is_open_kind(helper) || maker(helper).is_empty() || is_spared(helper, "") { continue }
+        } else {
+            if !is_lost(a, real) { continue }
+            lost.insert(j.path.clone(), real)
+        }
+        found.push((j.path.clone(), helper))
+    }
+    let helpers = if hemorrhage.config.exists(tools) { std.sys.Fs.list(tools) catch { std.sys.IoError { .. } => return out } } else { [] }
+    for e in helpers {
+        let path = "$tools/${e.name}"
+        if !sure || e.kind != std.sys.FileKind.File || !is_open_kind(e.name) || e.name.starts_with("com.apple.") || is_spared(e.name, "") || maker(e.name).is_empty() { continue }
+        let data = false
+        for x in ["json", "cfg", "conf", "me2me_enabled", "log", "dat", "db", "xml", "yml", "yaml", "ini", "txt", "pid", "sock", "lock"] { if e.name.ends_with(".$x") { data = true } }
+        if data { continue }
+        let here = place_of(a, path)
+        let used = here.is_empty()
+        for j in jobs {
+            if used { break }
+            if j.text.contains(hemorrhage.pick.lower(e.name)) || (!j.program.is_empty() && place_of(a, "${a.base}${j.program}") == here) { used = true }
+        }
+        if !used && signed(path, a.real) { found.push((path, e.name.clone())) }
+    }
+    if found.len() == 0 { return out }
+    let copies = hemorrhage.apps.copies(c)
+    if !copies.unsure.is_empty() || hemorrhage.apps.has_unread(copies) { return out }
+    let p = hemorrhage.procs.snapshot(false)
+    if p.all.len() < 5 { return out }
+    let seen: std.Set<str> = std.Set.new()
+    for q in p.all {
+        let from: u64 = 0
+        let place = if q.path.is_empty() { q.start.clone() } else { q.path.clone() }
+        while from < place.len() {
+            let at = place.find_from(".app/", from) ?? place.len()
+            if at == place.len() { break }
+            from = at + 5
+            let app = place[0..at + 4].clone()
+            if !seen.insert(app.clone()) { continue }
+            let id = hemorrhage.clean.bundle_id(app)
+            if id.is_empty() && !app.starts_with("/System/") { return out }
+            owners.push(id)
+        }
+    }
+    let known: Map<str, bool> = Map.new()
+    let asked: Map<str, bool> = Map.new()
+    for f in found {
+        let name = hemorrhage.rules.split_last(f.0).1
+        let id = if name.ends_with(".plist") { name[0..name.len() - 6].clone() } else { name.clone() }
+        let free = true
+        for x in [id, f.1.clone()] {
+            if x.is_empty() { continue }
+            let who = maker(x)
+            let ok = if asked.contains(who) { asked.get(who) ?? false } else { unknown_maker(who, owners, copies, a.real) }
+            asked.insert(who, ok)
+            if !ok || is_shipped(x, copies) || is_shipped("$x.plist", copies) { free = false }
+        }
+        if !free || is_kept(names, c.home, list, a.base, f.0, false) || !a.locked(f.0, mut known) { continue }
+        let got = a.run(["/usr/bin/stat", "-f", SHAPE.clone(), f.0.clone()], 5)
+        if read_line(got.out.trim()) is .Some(e) {
+            let x = e.clone()
+            x.boss = true
+            x.lost = lost.get(f.0) ?? ""
+            out.push(Thing { label: SERVICE, root: f.0[a.base.len()..f.0.len()].clone(), all: [x] })
+        }
+    }
+    out
+}
+
+const SERVICE: str = "Orphaned service"
+
+fn no_update_waits(a: hemorrhage.admin.Admin) -> bool needs { std.sys.Process } {
+    if !a.real { return true }
+    let waits = hemorrhage.tool.run(["/usr/bin/defaults", "read", "/Library/Preferences/com.apple.SoftwareUpdate", "RecommendedUpdates"], "/", 5)
+    waits.code == 0 && waits.out.replace("\n", "").replace(" ", "") == "()"
+}
+
+fn installers(c: hemorrhage.kit.Ctx, a: hemorrhage.admin.Admin, p: hemorrhage.procs.Procs, list: Vec<str>) -> Vec<Thing> needs { hemorrhage.mac.Sys, hemorrhage.board.Board, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process } {
+    let out: Vec<Thing> = []
+    let mine = hemorrhage.board.text("kern.osproductversion").split(".")[0].clone()
+    if p.all.len() < 5 || (std.num.parse_i64(mine) ?? 0) < 10 { return out }
+    let dir = "${a.base}/Applications"
+    for e in hemorrhage.kit.list(dir) {
+        if !e.name.starts_with("Install macOS") || !e.name.ends_with(".app") || e.kind != std.sys.FileKind.Dir { continue }
+        let path = "$dir/${e.name}"
+        let got = hemorrhage.tool.run(["/usr/bin/stat", "-f", SHAPE.clone(), path.clone()], "/", 5)
+        let x = match read_line(got.out.trim()) {
+            .Some(y) => y,
+            .None => continue,
+        }
+        if c.now - x.changed < 14 * 86400 || hemorrhage.guard.listed(list, "/Applications/${e.name}") { continue }
+        if hemorrhage.apps.is_link("$path/Contents/Info.plist") || hemorrhage.apps.is_link("$path/Contents") { continue }
+        let info = hemorrhage.plist.load("$path/Contents/Info.plist")
+        let id = hemorrhage.plist.text(hemorrhage.plist.get(info, "CFBundleIdentifier"))
+        let version = hemorrhage.plist.text(hemorrhage.plist.get(info, "DTPlatformVersion")).split(".")[0].clone()
+        if (id != "com.apple.InstallAssistant" && !id.starts_with("com.apple.InstallAssistant.")) || version.is_empty() || version == mine { continue }
+        if !nobody_runs(p, "/Applications/${e.name}") { continue }
+        if a.real {
+            if !no_update_waits(a) { continue }
+            if hemorrhage.tool.run(["/usr/bin/codesign", "-v", "-R=anchor apple", path.clone()], "/", 60).code != 0 { continue }
+        }
+        let known: Map<str, bool> = Map.new()
+        x.boss = a.locked(path, mut known)
+        x.dir = true
+        x.bytes = sized(a, true, path)
+        if x.bytes > 0 && (x.boss || a.mine(path)) { out.push(Thing { label: e.name[0..e.name.len() - 4].clone(), root: "/Applications/${e.name}", all: [x] }) }
+    }
+    out
+}
+
+fn is_quiet(a: hemorrhage.admin.Admin) -> bool needs { hemorrhage.procs.Kernel, std.sys.Env, std.sys.Fs, std.sys.Process } { xcode_is_quiet(hemorrhage.procs.snapshot(false)) && no_booted(a.real) && xcode_is_quiet(hemorrhage.procs.snapshot(false)) }
+
+pub fn find(c: hemorrhage.kit.Ctx, a: hemorrhage.admin.Admin, list: Vec<str>) -> Vec<Thing> needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let names = hemorrhage.shield.names()
+    let quiet = is_quiet(a)
+    let use: Vec<Rule> = []
+    for r in rules() { if !r.whole || quiet { use.push(r.clone()) } }
+    let got = std.tasks.for_n_bounded(use.len(), 4) { i => one(a, use[i], names, c.home, list) }
+    let out: Vec<Thing> = []
+    for t in got { if t.all.len() > 0 { out.push(t.clone()) } }
+    for t in installers(c, a, hemorrhage.procs.snapshot(false), list) { out.push(t.clone()) }
+    for t in services(c, a, names, list) { out.push(t.clone()) }
+    out
+}
+
+fn again(c: hemorrhage.kit.Ctx, a: hemorrhage.admin.Admin, t: Thing, list: Vec<str>, mut age: Vec<str>) -> Map<str, str> needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let names = hemorrhage.shield.names()
+    let now: Vec<Thing> = []
+    if t.label == SERVICE {
+        now = services(c, a, names, list)
+    } else if t.root.starts_with("/Applications/") {
+        now = installers(c, a, hemorrhage.procs.snapshot(false), list)
+    } else {
+        for r in rules() {
+            if r.label != t.label || r.root != t.root || (r.whole && !is_quiet(a)) { continue }
+            age = r.age.clone()
+            now.push(one(a, r, names, c.home, list))
+        }
+    }
+    let out: Map<str, str> = Map.new()
+    for x in now { if x.label == t.label && x.root == t.root { for e in x.all { out.insert(e.path.clone(), e.key.clone()) } } }
+    out
+}
+
+pub fn items(all: Vec<Thing>) -> Vec<hemorrhage.scan.Item> {
+    let out: Vec<hemorrhage.scan.Item> = []
+    for i in 0..all.len() {
+        let it = hemorrhage.scan.blank()
+        it.kind = .Cache
+        it.what = all[i].label.clone()
+        it.path = all[i].root.clone()
+        it.group = "$TAG$i"
+        for e in all[i].all {
+            it.bytes += e.bytes
+            it.files += 1
+            it.newest = std.num.max(it.newest, e.changed)
+            let at = e.path.find("${all[i].root}/") ?? e.path.len()
+            if at < e.path.len() { it.picks.push(e.path[at + all[i].root.len() + 1..e.path.len()].clone()) }
+        }
+        out.push(move it)
+    }
+    out
+}
+
+pub fn index(it: hemorrhage.scan.Item) -> Option<u64> {
+    if !it.group.starts_with(TAG) { return .None }
+    let n = std.num.parse_i64(it.group[TAG.len()..it.group.len()].clone()) ?? -1
+    if n < 0 { .None } else { .Some(n.to_u64()) }
+}
+
+fn now_there(a: hemorrhage.admin.Admin, paths: Vec<str>) -> Option<Map<str, str>> needs { std.sys.Process } {
+    let words: Vec<str> = ["/usr/bin/stat", "-f", SHAPE.clone(), "--"]
+    for p in paths { words.push(p.clone()) }
+    let out: Map<str, str> = Map.new()
+    let got = a.run(words, 60)
+    if got.code != 0 && got.code != 1 { return .None }
+    for line in got.out.split("\n") { if read_line(line) is .Some(e) { out.insert(e.path.clone(), e.key.clone()) } }
+    .Some(out)
+}
+
+pub fn is_stopped(live: hemorrhage.scan.Live, watch: bool) -> bool needs { hemorrhage.mac.Sys } {
+    if watch && live.stop.load(.Relaxed) == 0 && hemorrhage.screen.pressed_stop() { live.stop.store(1, .Relaxed) }
+    live.stop.load(.Relaxed) != 0
+}
+
+pub fn remove(c: hemorrhage.kit.Ctx, a: hemorrhage.admin.Admin, t: Thing, list: Vec<str>, dry: bool, live: hemorrhage.scan.Live, watch: bool, mut names_gone: Vec<str>) -> (u64, u64, u64) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let names = hemorrhage.shield.names()
+    let bytes: u64 = 0
+    let gone: u64 = 0
+    let left: u64 = 0
+    let from: u64 = 0
+    let age: Vec<str> = []
+    let fresh = again(c, a, t, list, mut age)
+    while from < t.all.len() {
+        let to = std.num.min(from + 400, t.all.len())
+        if is_stopped(live, watch) || !a.ready() { return (bytes, gone, left + t.all.len() - from) }
+        let paths: Vec<str> = []
+        for i in from..to { paths.push(t.all[i].path.clone()) }
+        let before = now_there(a, paths) ?? Map.new()
+        let known: Map<str, bool> = Map.new()
+        let batch: Vec<str> = if age.len() > 0 { ["/usr/bin/find", "-x"] } else { ["/bin/rm", "-f", "--"] }
+        let bare = batch.len()
+        let tried: Vec<u64> = []
+        for i in from..to {
+            let e = t.all[i]
+            let same = (before.get(e.path) ?? "") == e.key && (fresh.get(e.path) ?? "") == e.key
+            if !same || is_kept(names, c.home, list, a.base, e.path, e.dir) || e.boss != a.locked(e.path, mut known) {
+                left += 1
+                continue
+            }
+            tried.push(i)
+            if dry { continue }
+            if e.dir && (is_stopped(live, watch) || !is_still_free(a, t, e)) { continue }
+            if t.label == SERVICE && !is_still_lost(c, a, e) { continue }
+            if e.dir {
+                let _ = if e.boss { a.remove(e.path) } else { hemorrhage.wipe.destroy(e.path) }
+            } else if e.boss {
+                batch.push(e.path.clone())
+            } else {
+                let _ = hemorrhage.kit.delete_file(e.path)
+            }
+        }
+        if batch.len() > bare && !is_stopped(live, watch) {
+            if age.len() > 0 { for w in ["-maxdepth", "0", "-type", "f"] { batch.push(w.clone()) } }
+            for w in age { batch.push(w.clone()) }
+            if age.len() > 0 { batch.push("-delete") }
+            let _ = a.run(batch, 60)
+        }
+        let seen: Option<Map<str, str>> = if dry { .Some(Map.new()) } else { now_there(a, paths) }
+        let sure = dry || (seen.is_some() && a.ready())
+        let after = seen ?? Map.new()
+        for i in tried {
+            if sure && !after.contains(t.all[i].path) {
+                gone += 1
+                names_gone.push(t.all[i].path.clone())
+                bytes += t.all[i].bytes
+            } else {
+                left += 1
+            }
+        }
+        from = to
+    }
+    (bytes, gone, left)
+}

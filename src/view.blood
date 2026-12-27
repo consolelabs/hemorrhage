@@ -1,0 +1,102 @@
+namespace hemorrhage.view
+
+@derive(Copy)
+pub struct Paint { look: hemorrhage.screen.Look }
+
+pub fn Paint.stamp(p: Paint, s: str) -> str { p.look.stamp(s) }
+pub fn Paint.dim(p: Paint, s: str) -> str { p.look.gray(s) }
+pub fn Paint.bold(p: Paint, s: str) -> str { p.look.bold(s) }
+
+fn places(n: u64, unit: u64, scale: u64, name: str) -> str {
+    let t = (n + unit / scale / 2) / (unit / scale)
+    let rest = t % scale
+    if scale == 100 && rest < 10 { "${t / scale}.0$rest$name" } else { "${t / scale}.$rest$name" }
+}
+
+pub fn size(n: u64) -> str {
+    if n >= 999_950_000 {
+        places(n, 1_000_000_000, 100, "GB")
+    } else if n >= 999_500 {
+        places(n, 1_000_000, 10, "MB")
+    } else if n >= 1000 {
+        "${(n + 500) / 1000}KB"
+    } else {
+        "${n}B"
+    }
+}
+
+pub fn grouped(n: u64) -> str {
+    let raw = "$n"
+    let out = ""
+    for i in 0..raw.len() {
+        if i > 0 && (raw.len() - i) % 3 == 0 { out.push(",") }
+        out.push(raw[i..i + 1])
+    }
+    out
+}
+
+pub fn count(n: u64, one: str, many: str) -> str { "${grouped(n)} ${if n == 1 { one } else { many }}" }
+
+pub fn age(changed: i64, now: i64) -> str {
+    let days = std.num.max((now - changed) / 86400, 0)
+    if days == 0 { "<1d" } else if days < 30 { "${days}d" } else if days < 365 { "${days / 30}mo" } else { "${days / 365}y" }
+}
+
+pub fn left(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+pub fn right(s: str, width: u64) -> str {
+    let out = ""
+    while out.len() + s.len() < width { out.push(" ") }
+    out.push(s)
+    out
+}
+
+pub fn short(home: str, path: str) -> str {
+    let out = if path.starts_with("$home/") { "~${path[home.len()..path.len()]}" } else { path.clone() }
+    let raw = std.bytes.of_str(out)
+    for i in 0..raw.len() {
+        if raw[i] < 32 || raw[i] == 127 { raw[i] = '?' }
+    }
+    std.text.from_utf8(raw) ?? out
+}
+
+pub fn row(p: Paint, home: str, n: u64, it: hemorrhage.scan.Item, now: i64) -> str {
+    let part = it.flags & hemorrhage.scan.PART != 0
+    "${p.dim(right("$n", 4))}  ${p.bold(right(if part { "?" } else { size(it.bytes) }, 8))}  ${hemorrhage.screen.pad(hemorrhage.screen.middle(it.what, 31), 31)}  ${p.dim(left(if part { "" } else { age(it.last(), now) }, 5))}  ${if part { it.command() } else { short(home, it.shown()) }}\n"
+}
+
+pub fn shown(items: Vec<hemorrhage.scan.Item>, all: bool) -> u64 {
+    let n: u64 = 0
+    for it in items {
+        let part = it.flags & hemorrhage.scan.PART != 0
+        if (it.bytes + it.kept == 0 && !part) || (!all && (n == 20 || it.bytes < 1_000_000)) { break }
+        n += 1
+    }
+    n
+}
+
+pub fn list(p: Paint, home: str, r: hemorrhage.scan.Report, limit: u64, now: i64) -> str {
+    let total: u64 = 0
+    let rest: u64 = 0
+    let more: u64 = 0
+    let kept: u64 = 0
+    for i in 0..r.items.len() {
+        total += r.items[i].bytes
+        kept += r.items[i].kept
+        if i >= limit && r.items[i].bytes > 0 {
+            rest += r.items[i].bytes
+            more += 1
+        }
+    }
+    let out = "\n  your Mac can lose ${p.stamp(size(total))}\n\n"
+    for i in 0..limit { out.push(row(p, home, i + 1, r.items[i], now)) }
+    if more > 0 { out.push(p.dim("      ${right(size(rest), 8)}  in ${count(more, "smaller place", "smaller places")}, see them with --all\n")) }
+    if kept >= 100_000_000 { out.push(p.dim("\n  ${size(kept)} more is shared with other folders, so removing these places won't free it.\n")) }
+    out.push(p.dim("\n  looked at ${grouped(r.files)} files in ${r.took_ms / 1000}.${r.took_ms % 1000 / 100} s.\n"))
+    if r.errors > 0 { out.push(p.dim("  ${count(r.errors, "place", "places")} couldn't be read, so sizes may be low.\n")) }
+    out
+}

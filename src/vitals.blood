@@ -1,0 +1,890 @@
+namespace hemorrhage.vitals
+
+@derive(std.Json)
+pub struct Hardware { model: str, cpu_model: str, total_ram: str, disk_size: str, os_version: str, refresh_rate: str }
+@derive(std.Json)
+pub struct Cpu { usage: f64, per_core: Vec<f64>, per_core_estimated: bool, load1: f64, load5: f64, load15: f64, core_count: u64, logical_cpu: u64, p_core_count: u64, e_core_count: u64 }
+@derive(std.Json)
+pub struct Gpu { name: str, usage: f64, memory_used: u64, memory_total: u64, core_count: u64, note: str }
+@derive(std.Json)
+pub struct Memory { used: u64, total: u64, available: u64, used_percent: f64, swap_used: u64, swap_total: u64, cached: u64, pressure: str }
+@derive(std.Json)
+pub struct Disk { mount: str, device: str, used: u64, total: u64, used_percent: f64, fstype: str, external: bool, smart_status: str, purgeable: u64 }
+@derive(std.Json)
+pub struct DiskIo { read_rate: f64, write_rate: f64 }
+@derive(std.Json)
+pub struct Net { name: str, rx_rate_mbs: f64, tx_rate_mbs: f64, ip: str }
+@derive(std.Json)
+pub struct NetHistory { rx_history: Vec<f64>, tx_history: Vec<f64> }
+@derive(std.Json)
+pub struct Proxy { enabled: bool, kind: str, host: str }
+@derive(std.Json)
+pub struct Battery { percent: f64, status: str, time_left: str, health: str, cycle_count: u64, capacity: u64 }
+@derive(std.Json)
+pub struct Thermal { cpu_temp: f64, gpu_temp: f64, battery_temp: f64, fan_speed: u64, fan_count: u64, system_power: f64, adapter_power: f64, battery_power: f64 }
+@derive(std.Json)
+pub struct Device { name: str, connected: bool, battery: str }
+@derive(std.Json)
+pub struct Top { pid: u64, ppid: u64, name: str, command: str, cpu: f64, memory: f64, memory_bytes: u64 }
+@derive(std.Json)
+pub struct Zombie { pid: u64, name: str, count: u64 }
+@derive(std.Json)
+pub struct Watching { enabled: bool, cpu_threshold: f64, window: str }
+@derive(std.Json)
+pub struct Alert { pid: u64, name: str, command: str, cpu: f64, threshold: f64, window: str, triggered_at: str, status: str }
+
+@derive(std.Json)
+pub struct Snap {
+    collected_at: str
+    host: str
+    platform: str
+    uptime: str
+    uptime_seconds: u64
+    procs: u64
+    hardware: Hardware
+    health_score: u64
+    health_score_msg: str
+    cpu: Cpu
+    gpu: Vec<Gpu>
+    memory: Memory
+    disks: Vec<Disk>
+    trash_size: u64
+    trash_approx: bool
+    disk_io: DiskIo
+    network: Vec<Net>
+    network_history: NetHistory
+    proxy: Proxy
+    batteries: Vec<Battery>
+    thermal: Thermal
+    sensors: Option<str>
+    bluetooth: Vec<Device>
+    top_processes: Vec<Top>
+    process_collected_at: str
+    process_stale: bool
+    zombie_count: u64
+    zombie_parents: Vec<Zombie>
+    zombie_parents_complete: bool
+    process_watch: Watching
+    process_alerts: Vec<Alert>
+}
+
+@derive(Copy, Eq)
+pub enum Pass { Fast, Process, Full }
+
+pub struct Hot { pid: u64, ppid: u64, name: str, since: u64, at: str }
+
+pub struct Limits { alerts: bool, threshold: f64, window_ns: u64 }
+
+pub struct Probe {
+    snap: Snap
+    limits: Limits
+    proxy: str
+    extras: bool
+    ticks: Vec<(u64, u64)>
+    ticks_at: u64
+    disk_bytes: (u64, u64)
+    disk_at: u64
+    net: Vec<(str, u64, u64)>
+    net_at: u64
+    route: str
+    hot: Vec<Hot>
+    seen: bool
+    deep_at: u64
+    smart: Vec<(str, str, bool)>
+}
+
+pub fn one(x: f64) -> f64 { (x * 10.0 + 0.5).floor() / 10.0 }
+pub fn two(x: f64) -> f64 { (x * 100.0 + 0.5).floor() / 100.0 }
+
+pub fn fixed(x: f64, places: u64) -> str {
+    let scale: u64 = if places == 0 { 1 } else if places == 1 { 10 } else { 100 }
+    let n = (std.num.max(x, 0.0) * scale.to_f64() + 0.5).floor().to_u64()
+    if places == 0 { return "$n" }
+    let rest = "${n % scale}"
+    while rest.len() < places { rest = "0$rest" }
+    "${n / scale}.$rest"
+}
+
+pub fn binary(n: u64, places: u64, gap: str, long: bool) -> str {
+    let units: Vec<str> = ["B", "K", "M", "G", "T"]
+    let x = n.to_f64()
+    let at: u64 = 0
+    while at < 4 && x >= 1023.95 {
+        x = x / 1024.0
+        at += 1
+    }
+    "${fixed(x, if at == 0 { 0 } else { places })}$gap${units[at]}${if long && at > 0 { "B" } else { "" }}"
+}
+
+pub fn lasting(seconds: u64) -> str {
+    let d = seconds / 86400
+    let h = seconds % 86400 / 3600
+    let m = seconds % 3600 / 60
+    if d > 0 { "${d}d ${h}h" } else if h > 0 { "${h}h ${m}m" } else { "${m}m" }
+}
+
+fn stamp() -> str needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    let at = hemorrhage.journal.zoned(ns)
+    let part = "${1000000 + ns % 1000000000 / 1000}"
+    "${at[0..19]}.${part[1..7]}${at[19..at.len()]}"
+}
+
+pub fn fresh(limits: Limits, proxy: str, extras: bool) -> Probe needs { hemorrhage.board.Board, hemorrhage.procs.Kernel } {
+    let logical = hemorrhage.board.number("hw.logicalcpu")
+    let p = hemorrhage.board.number("hw.perflevel0.logicalcpu")
+    let e = hemorrhage.board.number("hw.perflevel1.logicalcpu")
+    let window = seconds_text(limits.window_ns)
+    let snap = Snap {
+        collected_at: "", host: hemorrhage.board.text("kern.hostname"), platform: "darwin ${hemorrhage.board.text("kern.osproductversion")}", uptime: "", uptime_seconds: 0, procs: 0
+        hardware: Hardware { model: "", cpu_model: hemorrhage.board.text("machdep.cpu.brand_string"), total_ram: "", disk_size: "Unknown", os_version: "macOS ${hemorrhage.board.text("kern.osproductversion")}", refresh_rate: "" }
+        health_score: 0, health_score_msg: ""
+        cpu: Cpu { usage: 0.0, per_core: [], per_core_estimated: false, load1: 0.0, load5: 0.0, load15: 0.0, core_count: hemorrhage.board.number("hw.physicalcpu"), logical_cpu: logical, p_core_count: if e > 0 { p } else { 0 }, e_core_count: if p > 0 { e } else { 0 } }
+        gpu: []
+        memory: Memory { used: 0, total: hemorrhage.board.number("hw.memsize"), available: 0, used_percent: 0.0, swap_used: 0, swap_total: 0, cached: 0, pressure: "" }
+        disks: [], trash_size: 0, trash_approx: false, disk_io: DiskIo { read_rate: 0.0, write_rate: 0.0 }
+        network: [], network_history: NetHistory { rx_history: [], tx_history: [] }
+        proxy: Proxy { enabled: false, kind: "", host: "" }
+        batteries: [], thermal: Thermal { cpu_temp: 0.0, gpu_temp: 0.0, battery_temp: 0.0, fan_speed: 0, fan_count: 0, system_power: 0.0, adapter_power: 0.0, battery_power: 0.0 }
+        sensors: .None, bluetooth: [], top_processes: [], process_collected_at: "", process_stale: false, zombie_count: 0, zombie_parents: [], zombie_parents_complete: true
+        process_watch: Watching { enabled: limits.alerts, cpu_threshold: limits.threshold, window }, process_alerts: []
+    }
+    snap.hardware.total_ram = binary(snap.memory.total, 1, " ", true)
+    let p = Probe { snap, limits: Limits { alerts: limits.alerts, threshold: limits.threshold, window_ns: limits.window_ns }, proxy: proxy.clone(), extras, ticks: [], ticks_at: 0, disk_bytes: (0, 0), disk_at: 0, net: [], net_at: 0, route: "", hot: [], seen: false, deep_at: 0, smart: [] }
+    for l in links() { p.net.push((l.name.clone(), l.rx, l.tx)) }
+    p.net_at = std.perf.now_ns()
+    p
+}
+
+pub fn seconds_text(ns: u64) -> str {
+    let s = ns / 1000000000
+    let rest = ns % 1000000000 / 1000000
+    let tail = if rest > 0 { "${fixed((s % 60).to_f64() + rest.to_f64() / 1000.0, 1)}s" } else { "${s % 60}s" }
+    if s >= 3600 { "${s / 3600}h${s % 3600 / 60}m$tail" } else if s >= 60 { "${s / 60}m$tail" } else { tail }
+}
+
+pub fn usage(old: Vec<(u64, u64)>, new: Vec<(u64, u64)>, elapsed_ns: u64) -> (f64, Vec<f64>) {
+    let cores: Vec<f64> = []
+    let busy: f64 = 0.0
+    let whole: f64 = 0.0
+    let least = elapsed_ns.to_f64() / 10000000.0
+    for i in 0..std.num.min(old.len(), new.len()) {
+        let b = if new[i].0 > old[i].0 { (new[i].0 - old[i].0).to_f64() } else { 0.0 }
+        let idle = if new[i].1 > old[i].1 { (new[i].1 - old[i].1).to_f64() } else { 0.0 }
+        let window = std.num.max(b + idle, least)
+        busy += b
+        whole += window
+        cores.push(one(std.num.clamp(if window > 0.0 { b * 100.0 / window } else { 0.0 }, 0.0, 100.0)))
+    }
+    (if whole > 0.0 { one(busy * 100.0 / whole) } else { 0.0 }, cores)
+}
+
+fn read_cpu(mut p: Probe) needs { hemorrhage.board.Board, hemorrhage.mac.Sys } {
+    if p.ticks.len() == 0 {
+        p.ticks = hemorrhage.board.ticks()
+        p.ticks_at = std.perf.now_ns()
+        let _ = hemorrhage.mac.Sys.usleep(100000)
+    }
+    let now = std.perf.now_ns()
+    let new = hemorrhage.board.ticks()
+    let (all, cores) = usage(p.ticks, new, now - p.ticks_at)
+    p.snap.cpu.usage = all
+    p.snap.cpu.per_core = cores
+    p.ticks = new
+    p.ticks_at = now
+    let l = hemorrhage.board.raw("vm.loadavg", 24)
+    if l.len() == 24 {
+        let scale = std.num.max(std.bytes.load_u64_le(l, 16), 1).to_f64()
+        p.snap.cpu.load1 = two(std.bytes.load_u32_le(l, 0).to_f64() / scale)
+        p.snap.cpu.load5 = two(std.bytes.load_u32_le(l, 4).to_f64() / scale)
+        p.snap.cpu.load15 = two(std.bytes.load_u32_le(l, 8).to_f64() / scale)
+    }
+}
+
+fn read_memory(mut p: Probe, full: bool) needs { hemorrhage.board.Board } {
+    let v = hemorrhage.board.vm_pages()
+    let page = hemorrhage.board.number("hw.pagesize")
+    if v.len() > 0 {
+        let free = std.bytes.load_u32_le(v, 0).to_u64()
+        let idle = std.bytes.load_u32_le(v, 8).to_u64()
+        p.snap.memory.available = std.num.min((free + idle) * page, p.snap.memory.total)
+        p.snap.memory.used = p.snap.memory.total - p.snap.memory.available
+        p.snap.memory.used_percent = one(p.snap.memory.used.to_f64() * 100.0 / std.num.max(p.snap.memory.total, 1).to_f64())
+        if full { p.snap.memory.cached = std.bytes.load_u32_le(v, 136).to_u64() * page }
+    }
+    let s = hemorrhage.board.raw("vm.swapusage", 32)
+    if s.len() >= 24 {
+        p.snap.memory.swap_total = std.bytes.load_u64_le(s, 0)
+        p.snap.memory.swap_used = std.bytes.load_u64_le(s, 16)
+    }
+    if full {
+        let level = hemorrhage.board.number("kern.memorystatus_vm_pressure_level")
+        p.snap.memory.pressure = if level == 1 { "normal" } else if level == 2 { "warn" } else if level == 4 { "critical" } else { "" }
+    }
+}
+
+fn flag(b: bool) -> u64 { if b { 1 } else { 0 } }
+
+fn string_at(b: Vec<u8>, at: u64, most: u64) -> str {
+    let end = at
+    while end < b.len() && end < at + most && b[end] != 0 { end += 1 }
+    std.text.from_utf8_lossy(b.view_of()[at..end])
+}
+
+pub fn base_disk(device: str) -> str {
+    let name = device.replace("/dev/", "")
+    if !name.starts_with("disk") { return name }
+    let at = 4 + (name[4..name.len()].find("s") ?? name.len() - 4)
+    name[0..at].clone()
+}
+
+pub struct Mount { path: str, device: str, flags: u32 }
+
+pub fn mounts() -> Vec<Mount> needs { hemorrhage.board.Board } {
+    let buf: Vec<u8> = std.Vec.filled(2168u64 * 64, 0u8)
+    let n = hemorrhage.board.Board.mounts(mut buf, 138752, 2)
+    let out: Vec<Mount> = []
+    for i in 0..std.num.max(n, 0).to_u64() {
+        let at = i * 2168
+        out.push(Mount { path: string_at(buf, at + 88, 1024), device: string_at(buf, at + 1112, 1024), flags: std.bytes.load_u32_le(buf, at + 64) })
+    }
+    out
+}
+
+fn read_disks(mut p: Probe) needs { hemorrhage.board.Board } {
+    let buf: Vec<u8> = std.Vec.filled(2168u64 * 64, 0u8)
+    let n = hemorrhage.board.Board.mounts(mut buf, 138752, 2)
+    let refused: Vec<str> = ["afpfs", "autofs", "cifs", "devfs", "nfs", "procfs", "smbfs", "tmpfs", "webdav"]
+    let seen: Vec<str> = []
+    let found: Vec<Disk> = []
+    for i in 0..std.num.max(n, 0).to_u64() {
+        let at = i * 2168
+        let block = std.bytes.load_u32_le(buf, at).to_u64()
+        let total = std.bytes.load_u64_le(buf, at + 8) * block
+        let free = std.bytes.load_u64_le(buf, at + 16) * block
+        let flags = std.bytes.load_u32_le(buf, at + 64)
+        let kind = string_at(buf, at + 72, 16)
+        let mount = string_at(buf, at + 88, 1024)
+        let device = string_at(buf, at + 1112, 1024)
+        if mount == "/dev" || mount.starts_with("/System/Volumes/") || mount.starts_with("/private/") || refused.contains(kind) || kind.contains("fuse") { continue }
+        if (flags & 1 != 0 && flags & 1048576 != 0) || !device.starts_with("/dev/") || total < 1073741824 { continue }
+        let base = base_disk(device)
+        if seen.contains(base) { continue }
+        seen.push(base)
+        let d = Disk { mount, device, used: total - std.num.min(free, total), total, used_percent: 0.0, fstype: kind, external: mount.starts_with("/Volumes/"), smart_status: "unknown", purgeable: 0 }
+        for x in p.snap.disks {
+            if x.mount == d.mount && x.device == d.device {
+                d.external = x.external
+                d.smart_status = x.smart_status.clone()
+                d.purgeable = std.num.min(x.purgeable, d.used)
+                d.used -= d.purgeable
+            }
+        }
+        d.used_percent = one(d.used.to_f64() * 100.0 / total.to_f64())
+        found.push(d)
+    }
+    found.sort_by { a, b => if a.external != b.external { flag(a.external).cmp(flag(b.external)) } else { b.total.cmp(a.total) } }
+    found.truncate(std.num.min(found.len(), 3))
+    p.snap.disks = found
+}
+
+fn free_with_purgeable(path: str) -> u64 needs { hemorrhage.plist.Objects } {
+    let url = hemorrhage.plist.call1(hemorrhage.plist.class("NSURL"), "fileURLWithPath:", hemorrhage.plist.ns(path))
+    let key = hemorrhage.plist.ns("NSURLVolumeAvailableCapacityForImportantUsageKey")
+    let got = hemorrhage.plist.call2(url, "resourceValuesForKeys:error:", hemorrhage.plist.call1(hemorrhage.plist.class("NSArray"), "arrayWithObject:", key), 0)
+    let n = hemorrhage.plist.whole(hemorrhage.plist.get(got, "NSURLVolumeAvailableCapacityForImportantUsageKey"))
+    std.num.max(n, 0).to_u64()
+}
+
+fn correct_disks(mut p: Probe) needs { hemorrhage.plist.Objects, std.sys.Process } {
+    for i in 0..p.snap.disks.len() {
+        let d = p.snap.disks[i].clone()
+        let base = base_disk(d.device)
+        let known = false
+        for s in p.smart {
+            if s.0 == base {
+                p.snap.disks[i].smart_status = s.1.clone()
+                p.snap.disks[i].external = s.2
+                known = true
+            }
+        }
+        if !known {
+            let got = hemorrhage.tool.run(["/usr/sbin/diskutil", "info", base.clone()], "/", 3)
+            let smart = "unknown"
+            let external = d.external
+            for l in got.out.split("\n") {
+                let t = l.trim()
+                if t.starts_with("SMART Status:") {
+                    let v = hemorrhage.pick.lower(t[13..t.len()].trim())
+                    smart = if v == "verified" { "verified" } else if v.starts_with("fail") { "failing" } else if v.contains("not supported") { "unsupported" } else { "unknown" }
+                }
+                if t.starts_with("Device Location:") { external = t.contains("External") }
+            }
+            p.snap.disks[i].smart_status = smart.clone()
+            p.snap.disks[i].external = external
+            p.smart.push((base, smart, external))
+        }
+        if d.mount == "/" {
+            let raw = d.total - std.num.min(d.used + d.purgeable, d.total)
+            let easy = free_with_purgeable("/")
+            if easy > raw && easy <= d.total {
+                p.snap.disks[i].purgeable = easy - raw
+                p.snap.disks[i].used = d.total - easy
+                p.snap.disks[i].used_percent = one(p.snap.disks[i].used.to_f64() * 100.0 / d.total.to_f64())
+            }
+            p.snap.hardware.disk_size = binary(d.total, 0, " ", true)
+        }
+    }
+}
+
+fn read_disk_io(mut p: Probe) needs { hemorrhage.board.Board, hemorrhage.plist.Objects } {
+    let r: u64 = 0
+    let w: u64 = 0
+    let all = hemorrhage.board.facts_of("IOBlockStorageDriver")
+    for d in all {
+        let s = hemorrhage.plist.get(d, "Statistics")
+        r += std.num.max(hemorrhage.plist.whole(hemorrhage.plist.get(s, "Bytes (Read)")), 0).to_u64()
+        w += std.num.max(hemorrhage.plist.whole(hemorrhage.plist.get(s, "Bytes (Write)")), 0).to_u64()
+    }
+    hemorrhage.board.drop_all(all)
+    let now = std.perf.now_ns()
+    if p.disk_at > 0 {
+        let t = std.num.max((now - p.disk_at).to_f64() / 1000000000.0, 0.1) * 1048576.0
+        p.snap.disk_io.read_rate = two(if r > p.disk_bytes.0 { (r - p.disk_bytes.0).to_f64() / t } else { 0.0 })
+        p.snap.disk_io.write_rate = two(if w > p.disk_bytes.1 { (w - p.disk_bytes.1).to_f64() / t } else { 0.0 })
+    }
+    p.disk_bytes = (r, w)
+    p.disk_at = now
+}
+
+fn route_list(kind: i32, family: i32) -> Vec<u8> needs { hemorrhage.procs.Kernel } {
+    let size = hemorrhage.procs.Size { n: 0 }
+    let none: Vec<u8> = []
+    let tiny: Vec<u8> = std.Vec.filled(1048576u64, 0u8)
+    size.n = 1048576
+    if hemorrhage.procs.Kernel.sysctl([4, 17, 0, family, kind, 0], 6, mut tiny, mut size, none, 0) != 0 { return [] }
+    tiny.truncate(std.num.min(size.n, 1048576))
+    tiny
+}
+
+struct Link { index: u64, name: str, rx: u64, tx: u64, ip: str }
+
+fn links() -> Vec<Link> needs { hemorrhage.procs.Kernel } {
+    let out: Vec<Link> = []
+    let b = route_list(6, 0)
+    let at: u64 = 0
+    while at + 20 <= b.len() {
+        let len = std.bytes.load_u16_le(b, at).to_u64()
+        if len < 4 || at + len > b.len() { break }
+        let kind = b[at + 3]
+        if kind == 18 && len >= 168 {
+            let n = b[at + 165].to_u64()
+            out.push(Link { index: std.bytes.load_u16_le(b, at + 12).to_u64(), name: string_at(b, at + 168, n), rx: std.bytes.load_u64_le(b, at + 96), tx: std.bytes.load_u64_le(b, at + 104), ip: "" })
+        } else if kind == 12 {
+            let has = std.bytes.load_u32_le(b, at + 4)
+            let index = std.bytes.load_u16_le(b, at + 12).to_u64()
+            let pos = at + 20
+            for bit in 0..8 {
+                if has & (1u32 << bit.to_u32()) == 0 { continue }
+                if pos + 8 > at + len { break }
+                let size = b[pos].to_u64()
+                if bit == 5 && b[pos + 1] == 2 && b[pos + 4] != 127 {
+                    for i in 0..out.len() { if out[i].index == index && out[i].ip.is_empty() { out[i].ip = "${b[pos + 4]}.${b[pos + 5]}.${b[pos + 6]}.${b[pos + 7]}" } }
+                }
+                pos += if size == 0 { 4 } else { (size + 3) / 4 * 4 }
+            }
+        }
+        at += len
+    }
+    out
+}
+
+fn route_of(all: Vec<Link>) -> str needs { hemorrhage.procs.Kernel } {
+    let b = route_list(1, 2)
+    let at: u64 = 0
+    while at + 108 <= b.len() {
+        let len = std.bytes.load_u16_le(b, at).to_u64()
+        if len < 92 { break }
+        let flags = std.bytes.load_u32_le(b, at + 8)
+        if flags & 1 != 0 && flags & 2 != 0 && flags & 16777216 == 0 && std.bytes.load_u32_le(b, at + 96) == 0 {
+            let index = std.bytes.load_u16_le(b, at + 4).to_u64()
+            for l in all { if l.index == index { return l.name.clone() } }
+        }
+        at += len
+    }
+    ""
+}
+
+pub fn is_tunnel(name: str) -> bool { name.starts_with("utun") || name.starts_with("tun") || name.starts_with("ipsec") || name.starts_with("ppp") }
+
+fn read_network(mut p: Probe) needs { hemorrhage.procs.Kernel } {
+    let all = links()
+    let now = std.perf.now_ns()
+    let t = std.num.max((now - p.net_at).to_f64() / 1000000000.0, 0.1) * 1048576.0
+    p.route = route_of(all)
+    let skip: Vec<str> = ["lo", "awdl", "utun", "llw", "bridge", "gif", "stf", "xhc", "anpi", "ap", "tun", "ipsec", "ppp"]
+    let list: Vec<Net> = []
+    for l in all {
+        let hidden = false
+        for s in skip { if l.name.starts_with(s) { hidden = true } }
+        if hidden && l.name != p.route { continue }
+        for o in p.net {
+            if o.0 == l.name {
+                list.push(Net { name: l.name.clone(), rx_rate_mbs: two(if l.rx > o.1 { (l.rx - o.1).to_f64() / t } else { 0.0 }), tx_rate_mbs: two(if l.tx > o.2 { (l.tx - o.2).to_f64() / t } else { 0.0 }), ip: l.ip.clone() })
+            }
+        }
+    }
+    let route = p.route.clone()
+    let through = is_tunnel(route)
+    list.sort_by { a, b =>
+        let x = through && a.name == route
+        let y = through && b.name == route
+        if x != y { flag(y).cmp(flag(x)) } else {
+            let one_sum = (a.rx_rate_mbs + a.tx_rate_mbs) * 100.0
+            let two_sum = (b.rx_rate_mbs + b.tx_rate_mbs) * 100.0
+            if one_sum == two_sum && a.name != b.name { flag(b.name == route).cmp(flag(a.name == route)) } else { two_sum.to_u64().cmp(one_sum.to_u64()) }
+        }
+    }
+    if list.len() > 3 {
+        let kept: Vec<Net> = []
+        for i in 0..3 { kept.push(list[i].clone()) }
+        let there = false
+        for k in kept { if k.name == route { there = true } }
+        if !there { for x in list { if x.name == route { kept[2] = x.clone() } } }
+        list = kept
+    }
+    let down: f64 = 0.0
+    let up: f64 = 0.0
+    for x in list {
+        if through && x.name != route { continue }
+        down += x.rx_rate_mbs
+        up += x.tx_rate_mbs
+    }
+    p.snap.network = list
+    if p.net_at > 0 {
+        p.snap.network_history.rx_history.push(two(down))
+        p.snap.network_history.tx_history.push(two(up))
+        let n = p.snap.network_history.rx_history.len()
+        if n > 120 {
+            p.snap.network_history.rx_history = p.snap.network_history.rx_history.slice(n - 120, n)
+            p.snap.network_history.tx_history = p.snap.network_history.tx_history.slice(n - 120, n)
+        }
+    }
+    p.net = []
+    for l in all { p.net.push((l.name.clone(), l.rx, l.tx)) }
+    p.net_at = now
+}
+
+pub fn proxy_from(raw: str) -> Proxy {
+    if raw.is_empty() { return Proxy { enabled: false, kind: "", host: "" } }
+    let rest = raw[(raw.find("://") ?? raw.len())..raw.len()].clone()
+    let host = if rest.is_empty() { raw.clone() } else { rest[3..rest.len()].clone() }
+    if host.contains("@") {
+        let parts = host.split("@")
+        host = if parts.len() == 2 { parts[1].clone() } else { "Proxy" }
+    }
+    host = host[0..host.find("/") ?? host.len()].clone()
+    Proxy { enabled: true, kind: if hemorrhage.pick.lower(raw).starts_with("socks") { "SOCKS" } else { "HTTP" }, host }
+}
+
+fn setting(text: str, key: str) -> str {
+    for l in text.split("\n") {
+        let t = l.trim()
+        if t.starts_with("$key :") { return t[key.len() + 2..t.len()].trim().clone() }
+    }
+    ""
+}
+
+fn read_proxy(mut p: Probe) needs { std.sys.Process } {
+    if !p.proxy.is_empty() {
+        p.snap.proxy = proxy_from(p.proxy)
+        return
+    }
+    let text = hemorrhage.tool.run(["/usr/sbin/scutil", "--proxy"], "/", 1).out
+    for k in ["SOCKS", "HTTPS", "HTTP"] {
+        if setting(text, "${k}Enable") != "1" { continue }
+        let host = setting(text, "${k}Proxy")
+        p.snap.proxy = Proxy { enabled: true, kind: if k == "SOCKS" { "SOCKS" } else { "HTTP" }, host: if host.is_empty() { "System Proxy" } else { "$host:${setting(text, "${k}Port")}" } }
+        return
+    }
+    if setting(text, "ProxyAutoConfigEnable") == "1" {
+        let host = proxy_from(setting(text, "ProxyAutoConfigURLString")).host
+        p.snap.proxy = Proxy { enabled: true, kind: "PAC", host: if host.is_empty() { "PAC" } else { host } }
+        return
+    }
+    if setting(text, "ProxyAutoDiscoveryEnable") == "1" {
+        p.snap.proxy = Proxy { enabled: true, kind: "WPAD", host: "Auto Discovery" }
+        return
+    }
+    let names: Vec<str> = []
+    for n in p.net { if (n.0.starts_with("utun") || n.0.starts_with("tun")) && n.1 > 0 { names.push(n.0.clone()) } }
+    names.sort()
+    p.snap.proxy = if names.len() == 0 { proxy_from("") } else { Proxy { enabled: true, kind: "TUN", host: "${names[0]}${if names.len() > 1 { "+" } else { "" }}" } }
+}
+
+fn signed(x: i64) -> i64 { if x > 2147483647 { x - 4294967296 } else { x } }
+
+fn say(d: u64, k: str) -> i64 needs { hemorrhage.plist.Objects } { hemorrhage.plist.whole(hemorrhage.plist.get(d, k)) }
+
+fn read_power(mut p: Probe) needs { hemorrhage.board.Board, hemorrhage.plist.Objects } {
+    let all = hemorrhage.board.facts_of("AppleSmartBattery")
+    let kept: Vec<Battery> = []
+    let t = Thermal { cpu_temp: 0.0, gpu_temp: 0.0, battery_temp: 0.0, fan_speed: 0, fan_count: 0, system_power: 0.0, adapter_power: 0.0, battery_power: 0.0 }
+    for d in all {
+        let heat = say(d, "Temperature").to_f64()
+        if heat > 0.0 { t.battery_temp = one(if heat < 1000.0 { heat } else { heat / 100.0 }) }
+        let more = hemorrhage.plist.get(d, "PowerTelemetryData")
+        let watts = std.num.max(say(more, "SystemPowerIn"), 0).to_f64() / 1000.0
+        if watts > 0.0 && watts < 1000.0 { t.system_power = one(watts) }
+        t.adapter_power = std.num.max(say(hemorrhage.plist.get(d, "AdapterDetails"), "Watts"), 0).to_f64()
+        let drain = -(say(d, "Voltage").to_f64() * signed(say(d, "Amperage")).to_f64()) / 1000000.0
+        if drain > -200.0 && drain < 200.0 { t.battery_power = if drain < 0.0 { -one(-drain) } else { one(drain) } }
+        if say(d, "BatteryInstalled") == 0 || say(d, "MaxCapacity") <= 0 { continue }
+        let full = say(d, "AppleRawMaxCapacity")
+        if full <= 0 { full = say(d, "NominalChargeCapacity") }
+        let made = say(d, "DesignCapacity")
+        let capacity = if full > 0 && made > 0 { std.num.clamp((full.to_f64() * 100.0 / made.to_f64() + 0.5).floor(), 0.0, 100.0).to_u64() } else { 0 }
+        let plugged = say(d, "ExternalConnected") == 1
+        let status = if say(d, "FullyCharged") == 1 { "charged" } else if say(d, "IsCharging") == 1 { "charging" } else if plugged { "AC attached" } else { "discharging" }
+        let left = say(d, "TimeRemaining")
+        let minutes = left % 60
+        let old = if p.snap.batteries.len() > 0 { p.snap.batteries[0].health.clone() } else { "" }
+        kept.push(Battery {
+            percent: std.num.clamp(say(d, "CurrentCapacity").to_f64() * 100.0 / say(d, "MaxCapacity").to_f64(), 0.0, 100.0).floor()
+            status: status.clone()
+            time_left: if left > 0 && left < 65535 && status != "charged" { "${left / 60}:${if minutes < 10 { "0" } else { "" }}$minutes" } else { "" }
+            health: if say(d, "PermanentFailureStatus") > 0 { "Service Battery" } else if old.is_empty() { "Normal" } else { old }
+            cycle_count: std.num.max(say(d, "CycleCount"), 0).to_u64()
+            capacity
+        })
+    }
+    hemorrhage.board.drop_all(all)
+    let smc = hemorrhage.board.smc()
+    let fans = smc.read("FNum").to_u64()
+    if fans > 0 && fans <= 10 {
+        t.fan_count = fans
+        for i in 0..fans {
+            let speed = smc.read("F${i}Ac")
+            if speed > 0.0 && speed < 30000.0 { t.fan_speed = std.num.max(t.fan_speed, speed.to_u64()) }
+        }
+    }
+    if t.system_power == 0.0 {
+        let w = smc.read("PSTR")
+        if w > 0.0 && w < 1000.0 { t.system_power = one(w) }
+    }
+    smc.done()
+    p.snap.batteries = kept
+    p.snap.thermal = t
+}
+
+fn under(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+fn nth(v: std.json.Value, i: u64) -> std.json.Value { v.at(i) ?? .Null }
+fn first(v: std.json.Value, key: str) -> str { under(v, key).as_str() ?? "" }
+
+fn read_hardware(mut p: Probe) needs { std.sys.Process } {
+    let words: Vec<str> = ["/usr/sbin/system_profiler", "-json", "SPHardwareDataType", "SPDisplaysDataType", "SPPowerDataType"]
+    if p.extras { words.push("SPBluetoothDataType") }
+    let got = hemorrhage.tool.run(words, "/", 6)
+    let v = std.json.Value.parse_bytes(std.bytes.of_str(got.out)) catch { std.json.Bad { .. } => return }
+    let h = nth(under(v, "SPHardwareDataType"), 0)
+    p.snap.hardware.model = first(h, "machine_name")
+    if !first(h, "chip_type").is_empty() { p.snap.hardware.cpu_model = first(h, "chip_type") }
+    let screens = under(v, "SPDisplaysDataType")
+    let gpus: Vec<Gpu> = []
+    for i in 0..screens.len() {
+        let s = nth(screens, i)
+        let name = first(s, "sppci_model")
+        if name.is_empty() { continue }
+        let maker = first(s, "spdisplays_vendor").replace("sppci_vendor_", "")
+        let metal = first(s, "spdisplays_mtlgpufamilysupport").replace("spdisplays_metal", "Metal ")
+        gpus.push(Gpu { name, usage: -1.0, memory_used: 0, memory_total: 0, core_count: std.text.parse_u64(first(s, "sppci_cores")) ?? 0, note: if metal.is_empty() { maker } else { "$metal · $maker" } })
+    }
+    p.snap.gpu = gpus
+    let best: u64 = 0
+    let bits = got.out.split("@ ")
+    for i in 1..bits.len() {
+        let hz = bits[i].find("Hz") ?? 99
+        let n = std.text.parse_u64(bits[i][0..bits[i].find(".") ?? hz]) ?? 0
+        if hz < 10 && n < 500 { best = std.num.max(best, n) }
+    }
+    if best > 0 { p.snap.hardware.refresh_rate = "${best}Hz" }
+    let power = under(v, "SPPowerDataType")
+    for i in 0..power.len() {
+        let state = first(under(nth(power, i), "sppower_battery_health_info"), "sppower_battery_health")
+        if !state.is_empty() && p.snap.batteries.len() > 0 { p.snap.batteries[0].health = if state == "Good" { "Normal" } else { state } }
+    }
+    if p.extras {
+        let list: Vec<Device> = []
+        let tooth = nth(under(v, "SPBluetoothDataType"), 0)
+        for kind in ["device_connected", "device_not_connected"] {
+            let some = under(tooth, kind)
+            for i in 0..some.len() {
+                let one_device = nth(some, i)
+                for key in keys_of(one_device) {
+                    let d = under(one_device, key)
+                    let power_text: Vec<str> = []
+                    for k in [("device_batteryLevelMain", ""), ("device_batteryLevelLeft", "Left "), ("device_batteryLevelRight", "Right "), ("device_batteryLevelCase", "Case ")] {
+                        if !first(d, k.0).is_empty() { power_text.push("${k.1}${first(d, k.0)}") }
+                    }
+                    list.push(Device { name: key.clone(), connected: kind == "device_connected", battery: std.text.join(power_text, ", ") })
+                }
+            }
+        }
+        if list.len() == 0 { list.push(Device { name: "No devices", connected: false, battery: "" }) }
+        p.snap.bluetooth = list
+    }
+}
+
+fn keys_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys[i].clone()) } }
+    out
+}
+
+pub struct Line { pid: u64, ppid: u64, state: str, cpu: f64, memory: f64, bytes: u64, name: str }
+
+pub fn parse_ps(text: str) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for l in text.split("\n") {
+        let f: Vec<str> = []
+        let at: u64 = 0
+        let raw = std.bytes.of_str(l)
+        while f.len() < 6 && at < raw.len() {
+            while at < raw.len() && raw[at] == ' ' { at += 1 }
+            let from = at
+            while at < raw.len() && raw[at] != ' ' { at += 1 }
+            f.push(l[from..at].clone())
+        }
+        if f.len() < 6 || at >= l.len() { continue }
+        out.push(Line {
+            pid: std.text.parse_u64(f[0]) ?? 0, ppid: std.text.parse_u64(f[1]) ?? 0, state: f[2].clone()
+            cpu: std.num.parse_f64(f[3].replace(",", ".")) ?? 0.0, memory: std.num.parse_f64(f[4].replace(",", ".")) ?? 0.0
+            bytes: (std.text.parse_u64(f[5]) ?? 0) * 1024, name: l[at..l.len()].trim().clone()
+        })
+    }
+    out
+}
+
+fn tenths(x: f64) -> u64 { (x * 10.0 + 0.5).floor().to_u64() }
+
+pub fn note_processes(mut p: Probe, move all: Vec<Line>, now: u64, at: str) {
+    all.sort_by { a, b => if tenths(a.cpu) != tenths(b.cpu) { tenths(b.cpu).cmp(tenths(a.cpu)) } else if tenths(a.memory) != tenths(b.memory) { tenths(b.memory).cmp(tenths(a.memory)) } else { a.pid.cmp(b.pid) } }
+    p.snap.top_processes = []
+    for i in 0..std.num.min(all.len(), 5) { p.snap.top_processes.push(Top { pid: all[i].pid, ppid: all[i].ppid, name: all[i].name.clone(), command: all[i].name.clone(), cpu: all[i].cpu, memory: all[i].memory, memory_bytes: all[i].bytes }) }
+    p.snap.procs = all.len()
+    p.snap.process_collected_at = at.clone()
+    p.snap.process_stale = false
+    p.seen = true
+    let parents: Vec<Zombie> = []
+    p.snap.zombie_count = 0
+    p.snap.zombie_parents_complete = true
+    for l in all {
+        if !l.state.starts_with("Z") { continue }
+        p.snap.zombie_count += 1
+        let known = false
+        for i in 0..parents.len() {
+            if parents[i].pid == l.ppid {
+                parents[i].count += 1
+                known = true
+            }
+        }
+        if known { continue }
+        let name = ""
+        for q in all { if q.pid == l.ppid { name = q.name.clone() } }
+        if name.is_empty() { p.snap.zombie_parents_complete = false }
+        parents.push(Zombie { pid: l.ppid, name, count: 1 })
+    }
+    parents.sort_by { a, b => if a.count != b.count { b.count.cmp(a.count) } else if a.name != b.name { a.name.cmp(b.name) } else { a.pid.cmp(b.pid) } }
+    if parents.len() > 3 {
+        parents.truncate(3)
+        p.snap.zombie_parents_complete = false
+    }
+    p.snap.zombie_parents = parents
+    if !p.limits.alerts { return }
+    let hot: Vec<Hot> = []
+    for l in all {
+        if l.cpu < p.limits.threshold { continue }
+        let h = Hot { pid: l.pid, ppid: l.ppid, name: l.name.clone(), since: now, at: "" }
+        for o in p.hot {
+            if o.pid == h.pid && o.ppid == h.ppid && o.name == h.name {
+                h.since = o.since
+                h.at = o.at.clone()
+            }
+        }
+        if h.at.is_empty() && now - h.since >= p.limits.window_ns { h.at = at.clone() }
+        hot.push(h)
+    }
+    p.snap.process_alerts = []
+    for h in hot {
+        if h.at.is_empty() { continue }
+        let cpu: f64 = 0.0
+        for l in all { if l.pid == h.pid { cpu = l.cpu } }
+        p.snap.process_alerts.push(Alert { pid: h.pid, name: h.name.clone(), command: h.name.clone(), cpu, threshold: p.limits.threshold, window: seconds_text(p.limits.window_ns), triggered_at: h.at.clone(), status: "active" })
+    }
+    p.snap.process_alerts.sort_by { a, b => if a.triggered_at != b.triggered_at { a.triggered_at.cmp(b.triggered_at) } else { tenths(b.cpu).cmp(tenths(a.cpu)) } }
+    p.hot = hot
+}
+
+pub fn severity(b: Battery) -> (str, u64) {
+    let bad: Vec<str> = ["check battery", "permanent battery failure", "service recommended", "service battery", "replace soon", "replace now"]
+    if bad.contains(hemorrhage.pick.lower(b.health)) { return (b.health.clone(), 2) }
+    if b.capacity > 0 && b.capacity < 60 { return ("Service Soon", 2) }
+    if b.cycle_count > 1000 || (b.capacity > 0 && b.capacity < 80) { return ("Fair", 1) }
+    if b.capacity == 0 { return ("", 0) }
+    ("Healthy", 0)
+}
+
+pub fn main_disk(s: Snap) -> Option<Disk> {
+    for d in s.disks { if d.mount == "/" { return .Some(d.clone()) } }
+    if s.disks.len() > 0 { return .Some(s.disks[0].clone()) }
+    .None
+}
+
+pub fn disk_is_low(d: Disk) -> bool { d.used_percent >= 90.0 && d.total - std.num.min(d.used, d.total) < 30000000000 }
+
+pub fn score(s: Snap) -> (u64, str) {
+    let n: f64 = 100.0
+    let why: Vec<str> = []
+    let u = s.cpu.usage
+    if u > 85.0 {
+        n -= 30.0 * (u - 50.0) / 50.0
+        why.push("High CPU")
+    } else if u > 50.0 { n -= 15.0 * (u - 50.0) / 35.0 }
+    let m = s.memory.used_percent
+    if m > 88.0 {
+        n -= 25.0 * (m - 70.0) / 30.0
+        why.push("High Memory")
+    } else if m > 70.0 { n -= 12.5 * (m - 70.0) / 18.0 }
+    if s.memory.pressure == "warn" {
+        n -= 5.0
+        why.push("Memory Pressure")
+    } else if s.memory.pressure == "critical" {
+        n -= 15.0
+        why.push("Critical Memory")
+    }
+    if main_disk(s) is .Some(d) {
+        if d.used_percent > 93.0 { n -= 20.0 * (d.used_percent - 80.0) / 20.0 } else if d.used_percent > 80.0 { n -= 10.0 * (d.used_percent - 80.0) / 13.0 }
+        if disk_is_low(d) { why.push("Disk Almost Full") }
+    }
+    for d in s.disks {
+        if d.smart_status == "failing" {
+            n = std.num.min(n, 44.0)
+            why.push("Disk SMART Failing")
+            break
+        }
+    }
+    let r = s.disk_io.read_rate + s.disk_io.write_rate
+    if r > 150.0 {
+        n -= 10.0
+        why.push("Heavy Disk IO")
+    } else if r > 50.0 { n -= 10.0 * (r - 50.0) / 100.0 }
+    let worst: u64 = 0
+    for b in s.batteries { worst = std.num.max(worst, severity(b).1) }
+    if worst == 2 {
+        n -= 5.0
+        why.push("Battery Service Soon")
+    } else if worst == 1 { n -= 2.0 }
+    if s.uptime_seconds > 1209600 {
+        n -= 3.0
+        why.push("Restart Recommended")
+    } else if s.uptime_seconds > 604800 { n -= 1.0 }
+    n = std.num.clamp(n, 0.0, 100.0)
+    let band = if n >= 85.0 { "Excellent" } else if n >= 65.0 { "Good" } else if n >= 45.0 { "Fair" } else { "Needs Attention" }
+    (n.floor().to_u64(), if why.len() == 0 { band } else { "$band: ${std.text.join(why, ", ")}" })
+}
+
+fn cut(s: str) -> str { hemorrhage.screen.clip(s, 18) }
+
+pub fn diagnosis(s: Snap) -> str {
+    for d in s.disks { if d.smart_status == "failing" { return "disk is failing, back up now" } }
+    let top = s.top_processes
+    if s.cpu.usage > 85.0 { return if !s.process_stale && top.len() > 0 && top[0].cpu >= 50.0 { "${cut(top[0].name)} is using the CPU" } else { "CPU load is high" } }
+    if s.memory.pressure == "warn" || s.memory.pressure == "critical" || s.memory.used_percent > 88.0 {
+        if top.len() == 0 { return "memory is nearly full" }
+        let most: u64 = 0
+        for i in 0..top.len() { if top[i].memory > top[most].memory { most = i } }
+        return "${cut(top[most].name)} is using the memory"
+    }
+    if main_disk(s) is .Some(d) { if disk_is_low(d) { return "disk is low, ${binary(d.total - d.used, 0, "", false)} free" } }
+    for b in s.batteries {
+        let v = severity(b)
+        if v.1 == 2 && v.0 == b.health { return "battery: ${hemorrhage.pick.lower(b.health)}" }
+        if b.capacity > 0 && b.capacity < 80 { return "battery holds ${b.capacity}%" }
+        if b.cycle_count > 1000 { return "battery has ${b.cycle_count} cycles" }
+    }
+    if s.disk_io.read_rate + s.disk_io.write_rate > 150.0 { return "disk is busy" }
+    if s.health_score_msg.contains("Restart") { return "a restart would help" }
+    "all clear"
+}
+
+pub fn has_core(s: Snap) -> bool {
+    if s.cpu.logical_cpu > 0 || s.memory.total > 0 || !s.process_collected_at.is_empty() { return true }
+    for d in s.disks { if d.total > 0 { return true } }
+    false
+}
+
+fn weigh(dir: str, dev: u64, until: u64, mut seen: std.Set<str>, mut bytes: u64) -> bool needs { std.sys.Fs } {
+    if std.perf.now_ns() > until { return false }
+    let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return false }
+    let whole = true
+    for e in all {
+        let path = "$dir/${e.name}"
+        if e.kind == std.sys.FileKind.Symlink { continue }
+        if hemorrhage.kit.stat(path) is .Some(st) {
+            if st.dev != dev { continue }
+            if e.kind == std.sys.FileKind.Dir {
+                if !weigh(path, dev, until, mut seen, mut bytes) { whole = false }
+            } else if st.nlink < 2 || seen.insert("${st.inode}") { bytes += st.len }
+        } else { whole = false }
+    }
+    whole
+}
+
+pub fn trash(home: str, mut bytes: u64) -> bool needs { std.sys.Fs } {
+    let dir = "$home/.Trash"
+    if hemorrhage.kit.stat(dir) is .Some(st) {
+        let seen: std.Set<str> = std.Set.new()
+        return weigh(dir, st.dev, std.perf.now_ns() + 2000000000, mut seen, mut bytes)
+    }
+    true
+}
+
+pub fn Probe.pass(mut p: Probe, home: str, kind: Pass) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let pool = hemorrhage.plist.Objects.push()
+    let full = kind == Pass.Full
+    if full { p.ticks = [] }
+    read_cpu(mut p)
+    read_memory(mut p, full)
+    read_disks(mut p)
+    read_disk_io(mut p)
+    read_network(mut p)
+    let boot = hemorrhage.board.raw("kern.boottime", 16)
+    if boot.len() >= 8 { p.snap.uptime_seconds = std.num.max(std.sys.Clock.wall().ns / 1000000000 - std.bytes.load_i64_le(boot, 0), 0).to_u64() }
+    p.snap.uptime = lasting(p.snap.uptime_seconds)
+    if kind != Pass.Fast {
+        let got = hemorrhage.tool.run(["/bin/ps", "-Aceo", "pid=,ppid=,state=,pcpu=,pmem=,rss=,comm="], "/", 3)
+        if got.code == 0 { note_processes(mut p, parse_ps(got.out), std.perf.now_ns(), stamp()) } else { p.snap.process_stale = p.seen }
+    } else {
+        p.snap.process_stale = p.seen
+    }
+    if full {
+        correct_disks(mut p)
+        read_proxy(mut p)
+        read_power(mut p)
+        let now = std.perf.now_ns()
+        if p.deep_at == 0 || now - p.deep_at > 600000000000 {
+            read_hardware(mut p)
+            p.deep_at = now
+        }
+        if p.extras {
+            let bytes: u64 = 0
+            p.snap.trash_approx = !trash(home, mut bytes)
+            p.snap.trash_size = bytes
+        }
+    }
+    let (n, why) = score(p.snap)
+    p.snap.health_score = n
+    p.snap.health_score_msg = why
+    p.snap.collected_at = stamp()
+    hemorrhage.plist.Objects.pop(pool)
+}

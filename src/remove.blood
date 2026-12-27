@@ -1,0 +1,91 @@
+namespace hemorrhage.remove
+
+pub struct Part { path: str, how: str, note: str }
+
+fn is_ours(path: str) -> bool needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
+    let raw = std.sys.Fs.read_regular_bounded(real, 67108864) catch { std.sys.IoError { .. } => return false }
+    std.text.from_utf8_lossy(raw.view_of()).contains("hemorrhage: see what your Mac can lose")
+}
+
+pub fn parts(home: str) -> Vec<Part> needs { hemorrhage.procs.Kernel, std.sys.Env, std.sys.Fs } {
+    let out: Vec<Part> = []
+    let own = hemorrhage.update.own_path()
+    let seen: Vec<str> = []
+    let places = (std.sys.Env.var("PATH") ?? "").split(":")
+    places.push("$home/.local/bin")
+    places.push("/usr/local/bin")
+    places.push("/opt/homebrew/bin")
+    places.push(hemorrhage.rules.split_last(own).0.clone())
+    for d in places {
+        let p = "$d/hemorrhage"
+        if !d.starts_with("/") || seen.contains(p) || !hemorrhage.config.exists(p) { continue }
+        seen.push(p.clone())
+        if !is_ours(p) { continue }
+        if !hemorrhage.update.source_of(p).is_empty() {
+            out.push(Part { path: p, how: "keep", note: "in its source folder" })
+        } else {
+            out.push(Part { path: p, how: "delete", note: "program" })
+        }
+    }
+    for f in [".zshrc", ".bashrc", ".bash_profile"] {
+        let p = "$home/$f"
+        let text = hemorrhage.kit.text(p)
+        if hemorrhage.completion.without(text) != text { out.push(Part { path: p, how: "edit", note: "completion lines" }) }
+    }
+    let fish = "$home/.config/fish/completions/hemorrhage.fish"
+    if hemorrhage.config.exists(fish) { out.push(Part { path: fish, how: "delete", note: "fish completion" }) }
+    let config = hemorrhage.config.folder(home)
+    if hemorrhage.config.exists(config) { out.push(Part { path: config, how: "trash", note: "your settings" }) }
+    let logs = hemorrhage.journal.folder(home)
+    if hemorrhage.config.exists(logs) { out.push(Part { path: logs, how: "keep", note: "history" }) }
+    out
+}
+
+fn act(c: hemorrhage.kit.Ctx, p: Part) -> bool needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Fs, std.sys.Process } {
+    if p.how == "edit" { return hemorrhage.kit.replace_text(p.path, hemorrhage.completion.without(hemorrhage.kit.text(p.path))) }
+    if p.how == "trash" { return hemorrhage.trash.send(c.home, c.real, p.path) }
+    if p.note == "program" && !is_ours(p.path) { return false }
+    hemorrhage.kit.delete_file(p.path)
+}
+
+fn words(p: Part) -> str {
+    if p.how == "keep" { "stays, ${p.note}" } else if p.how == "trash" { "${p.note}, to the Trash" } else { p.note.clone() }
+}
+
+pub fn perform(c: hemorrhage.kit.Ctx, dry: bool, mut t: hemorrhage.term.Term) -> hemorrhage.kit.Ending needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let l = c.look
+    let all = parts(c.home)
+    let going: u64 = 0
+    let lines: Vec<str> = []
+    for p in all {
+        if p.how != "keep" { going += 1 }
+        lines.push("${hemorrhage.view.short(c.home, p.path)}  ${words(p)}")
+    }
+    if going == 0 {
+        t.close()
+        hemorrhage.kit.summary(l, "remove", ["there's nothing to remove."])
+        for p in all { hemorrhage.kit.say("  ${l.gray("${hemorrhage.view.short(c.home, p.path)}  ${words(p)}")}\n") }
+        return .Done { code: 0 }
+    }
+    if !dry && !hemorrhage.pick.ask(l, mut t, "remove hemorrhage", false, lines, "remove ${hemorrhage.view.count(going, "thing", "things")}", true) { return .Left { note: "nothing was removed." } }
+    t.close()
+    hemorrhage.kit.say("\n")
+    let log = hemorrhage.journal.plain(c.home, "remove")
+    let whole = true
+    for p in all {
+        let line = "${hemorrhage.view.short(c.home, p.path)}  ${words(p)}"
+        if dry || p.how == "keep" {
+            hemorrhage.kit.would(l, line)
+        } else if act(c, p) {
+            hemorrhage.kit.good(l, line)
+            if p.how != "trash" { log.row("REMOVED", p.path, p.note) }
+        } else {
+            whole = false
+            hemorrhage.kit.bad(l, "$line, macOS refused.")
+        }
+    }
+    if !dry { log.save(going, 0) }
+    hemorrhage.kit.summary(l, if dry { "dry run" } else if whole { "hemorrhage is gone" } else { "remove incomplete" }, [if dry { "nothing was removed." } else if whole { "thanks for trying it." } else { "some parts are still there." }])
+    .Done { code: if whole { 0 } else { 1 } }
+}

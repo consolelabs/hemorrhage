@@ -1,0 +1,285 @@
+namespace hemorrhage.screen
+
+@derive(Copy)
+pub struct Look { color: bool, moving: bool, full: bool = false }
+
+fn Look.tint(l: Look, code: str, s: str) -> str { if l.color { "\x1b[${code}m$s\x1b[0m" } else { s.clone() } }
+pub fn Look.red(l: Look, s: str) -> str { l.tint(if l.full { "38;2;220;31;58" } else { "38;5;160" }, s) }
+pub fn Look.gray(l: Look, s: str) -> str { l.tint(if l.full { "38;2;128;128;128" } else { "38;5;244" }, s) }
+pub fn Look.dim(l: Look, s: str) -> str { l.tint(if l.full { "38;2;80;80;80" } else { "38;5;239" }, s) }
+pub fn Look.bold(l: Look, s: str) -> str { l.tint("1", s) }
+pub fn Look.stamp(l: Look, s: str) -> str { if l.color { l.tint(if l.full { "1;38;2;13;13;13;48;2;220;31;58" } else { "1;38;5;232;48;5;160" }, " ${caps(s)} ") } else { caps(s) } }
+pub fn Look.head(l: Look, s: str) -> str { l.bold(caps(s)) }
+
+pub fn Look.blood(l: Look, level: f64, trail: f64, width: u64) -> str {
+    let edges: Vec<str> = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"]
+    let fill = (std.num.clamp(level, 0.0, 1.0) * (width * 8).to_f64() + 0.5).floor().to_u64()
+    let full = fill / 8
+    let edge = fill % 8
+    let used = full + (if edge > 0 { 1u64 } else { 0 })
+    let dried = std.num.max((std.num.clamp(trail, 0.0, 1.0) * width.to_f64() + 0.5).floor().to_u64(), used)
+    let on = ""
+    let old = ""
+    let off = ""
+    for i in 0..width {
+        if !l.color { on.push(if i < used { "#" } else { "." }) } else if i < full { on.push("╱") } else if i >= dried { off.push("╱") } else if i >= used { old.push("╱") }
+    }
+    if !l.color { return on }
+    let ink = if l.full { "38;2;220;31;58" } else { "38;5;160" }
+    let dark = if l.full { "48;2;72;12;22" } else { "48;5;52" }
+    let tip = if edge == 0 { "" } else { l.tint(if dried > used { "$ink;$dark" } else { ink }, edges[edge]) }
+    "${l.tint(if l.full { "38;2;168;22;44;48;2;220;31;58" } else { "38;5;124;48;5;160" }, on)}$tip${l.tint(if l.full { "38;2;128;18;36;$dark" } else { "38;5;88;$dark" }, old)}${l.dim(off)}"
+}
+
+pub fn caps(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    for i in 0..raw.len() {
+        if raw[i] >= 'a' && raw[i] <= 'z' { raw[i] -= 32 }
+    }
+    std.text.from_utf8(raw) ?? s.clone()
+}
+
+pub fn cells(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += char_cells(c) }
+    n
+}
+
+fn char_cells(c: u32) -> u64 {
+    if (c >= 768 && c < 880) || c == 8205 || (c >= 65024 && c < 65040) { 0 } else if (c >= 4352 && c < 4448) || (c >= 11904 && c < 42192) || (c >= 44032 && c < 55204) || (c >= 63744 && c < 64256) || (c >= 65280 && c < 65377) || c >= 127744 { 2 } else { 1 }
+}
+
+pub fn clip(s: str, width: u64) -> str {
+    if cells(s) <= width { return s.clone() }
+    if width < 4 { return head(s, width) }
+    let out = head(s, width - 3)
+    out.push("...")
+    out
+}
+
+fn head(s: str, width: u64) -> str {
+    let used: u64 = 0
+    let at: u64 = 0
+    for c in s.chars() {
+        let n = char_cells(c)
+        if used + n > width { break }
+        used += n
+        let v = c
+        at += if v < 128 { 1 } else if v < 2048 { 2 } else if v < 65536 { 3 } else { 4 }
+    }
+    s[0..at].clone()
+}
+
+fn tail(s: str, width: u64) -> str {
+    let all = cells(s)
+    if all <= width { return s.clone() }
+    let skip = all - width
+    let first = head(s, skip)
+    let out = s[first.len()..s.len()].clone()
+    if cells(out) > width { "" } else { out }
+}
+
+pub fn middle(s: str, width: u64) -> str {
+    if cells(s) <= width { return s.clone() }
+    if width < 8 { return clip(s, width) }
+    let room = width - 3
+    let front = room / 3
+    "${head(s, front)}...${tail(s, room - front)}"
+}
+
+pub fn pad(s: str, width: u64) -> str {
+    let out = s.clone()
+    let n = cells(s)
+    while n < width {
+        out.push(" ")
+        n += 1
+    }
+    out
+}
+
+pub fn before(s: str, width: u64) -> str {
+    let out = ""
+    let n = cells(s)
+    while n < width {
+        out.push(" ")
+        n += 1
+    }
+    out.push(s)
+    out
+}
+
+pub fn seconds(since: u64) -> f64 { (std.perf.now_ns() - since).to_f64() / 1000000000.0 }
+
+pub fn pressed_stop() -> bool needs { hemorrhage.mac.Sys } {
+    let w = hemorrhage.mac.Wait { fd: 0, want: 1, got: 0 }
+    if hemorrhage.mac.Sys.poll(mut w, 1, 0) <= 0 { return false }
+    let buf: Vec<u8> = std.Vec.filled(32u64, 0u8)
+    let n = hemorrhage.mac.Sys.read(0, mut buf)
+    if n <= 0 { return true }
+    let end = n.to_u64()
+    for i in 0..end {
+        if buf[i] == 3 || buf[i] == 'q' || buf[i] == 'Q' || (buf[i] == 27 && end == 1) { return true }
+    }
+    false
+}
+
+pub fn rest(begin: u64, frame: u64) -> u64 {
+    let spent = (std.perf.now_ns() - begin) / 1000000
+    if spent + 1 < frame { frame - spent } else { 1 }
+}
+
+pub fn draw(stage: std.sync.Mutex<hemorrhage.stage.Stage>, mut f: hemorrhage.term.Frame, a: hemorrhage.stage.Area, shot: hemorrhage.stage.Shot) -> bool needs { hemorrhage.metal.Metal } {
+    stage.with { mut st => st.ready() && st.paint(mut f, a, shot) }
+}
+
+@derive(Copy)
+pub struct Plan { art: hemorrhage.stage.Area, thread: bool, x: u64, y: u64, foot: u64 }
+
+pub fn plan(l: Look, size: hemorrhage.term.Size, ready: bool) -> Plan {
+    if !l.moving || !ready || size.rows < 18 || size.cols < 40 { return Plan { art: hemorrhage.stage.Area { x: 0, y: 0, cols: 0, rows: 0 }, thread: false, x: 2, y: 1, foot: 6 } }
+    if size.cols >= 84 {
+        let rows = std.num.min(size.rows - 4, 30)
+        let cols = std.num.min(rows * 2 + 14, size.cols - 40)
+        return Plan { art: hemorrhage.stage.Area { x: 2, y: 1, cols, rows }, thread: cols * 10 > rows * 28 || cols > rows * 2 + 8, x: cols + 4, y: 1 + rows * 335 / 1000, foot: rows + 2 }
+    }
+    let rows = std.num.min(size.rows - 9, 24)
+    Plan { art: hemorrhage.stage.Area { x: 2, y: 0, cols: std.num.min(rows * 2, size.cols - 4), rows }, thread: false, x: 2, y: rows + 1, foot: rows + 6 }
+}
+
+fn changed(mut was: hemorrhage.term.Size, now: hemorrhage.term.Size, mut f: hemorrhage.term.Frame, stage: std.sync.Mutex<hemorrhage.stage.Stage>) {
+    if was.rows == now.rows && was.cols == now.cols { return }
+    was = now
+    f.wipe()
+    stage.with { mut st => st.forget() }
+}
+
+fn has_art(stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> bool needs { hemorrhage.metal.Metal } { stage.with { mut st => st.ready() } }
+
+fn nap(since: u64) needs { hemorrhage.mac.Sys } { let _ = hemorrhage.mac.Sys.usleep((rest(since, 33) * 1000).to_u32()) }
+
+pub fn wait(l: Look, name: str, about: str) needs { hemorrhage.mac.Sys } {
+    let size = hemorrhage.term.size()
+    let p = plan(l, size, l.moving && l.color)
+    let f = hemorrhage.term.Frame.new(l.color)
+    f.wipe()
+    f.put(p.x, p.y, size.cols - p.x - 1, l.head(name))
+    f.put(p.x, p.y + 2, size.cols - p.x - 1, l.gray(clip(about, size.cols - p.x - 1)))
+    f.send()
+}
+
+fn spread(t: f64) -> f64 { 0.5 * (1.0 - (-t * 0.4).exp()) }
+
+fn title(l: Look, name: str, p: Plan, t: f64) -> str { if p.art.rows > 0 || !l.moving || !l.color { l.head(name) } else { "${l.head(name)}  ${hemorrhage.bleed.pulse(l, t * 1.2)}" } }
+
+pub fn watch_work(l: Look, name: str, about: str, live: hemorrhage.scan.Live, stage: std.sync.Mutex<hemorrhage.stage.Stage>) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal } {
+    let begin = stage.with { mut st => st.clock(false) }
+    let was = hemorrhage.term.Size { rows: 0, cols: 0 }
+    let first = true
+    let ready = false
+    while live.over.load(.Acquire) == 0 {
+        if pressed_stop() { live.stop.store(1, .Relaxed) }
+        let now = std.perf.now_ns()
+        let t = seconds(begin)
+        let size = hemorrhage.term.size()
+        let f = hemorrhage.term.Frame.new(l.color)
+        changed(mut was, size, mut f, stage)
+        let p = plan(l, size, if first { l.moving && l.color } else { ready })
+        if ready && p.art.rows > 0 { let _ = draw(stage, mut f, p.art, hemorrhage.stage.Shot { time: t, waste: spread(t), thread: p.thread, light: std.num.min(t * 3.0, 1.0) }) }
+        let room = size.cols - p.x - 1
+        f.put(p.x, p.y, room, title(l, name, p, t))
+        f.put(p.x, p.y + 2, room, l.gray(clip(about, room)))
+        f.put(p.x, if p.x > 2 { p.y + 5 } else { p.y + 4 }, room, l.gray(if live.stop.load(.Relaxed) != 0 { "stopping" } else { "q quit" }))
+        f.send()
+        if first && l.moving { ready = has_art(stage) }
+        first = false
+        nap(now)
+    }
+}
+
+@inline
+pub fn during<T>(show: Option<Look>, name: str, about: str, stage: std.sync.Mutex<hemorrhage.stage.Stage>, work: () -> T) -> (T, bool) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.tasks.Tasks } {
+    let live = hemorrhage.scan.Live.new()
+    scope {
+        let seen = fork { if show is .Some(l) { watch_work(l, name, about, live, stage) } }
+        let got = work()
+        live.over.store(1, .Release)
+        seen.join_ok()
+        (got, live.stop.load(.Relaxed) != 0)
+    }
+}
+
+pub fn watch_scan(l: Look, home: str, queue: std.sync.Mutex<hemorrhage.scan.Queue>, live: hemorrhage.scan.Live, stage: std.sync.Mutex<hemorrhage.stage.Stage>) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal } {
+    let begin = stage.with { mut st => st.clock(false) }
+    let was = hemorrhage.term.Size { rows: 0, cols: 0 }
+    let first = true
+    let ready = false
+    while live.over.load(.Acquire) == 0 {
+        if pressed_stop() {
+            live.stop.store(1, .Relaxed)
+            break
+        }
+        let now = std.perf.now_ns()
+        let t = seconds(begin)
+        let size = hemorrhage.term.size()
+        let f = hemorrhage.term.Frame.new(l.color)
+        changed(mut was, size, mut f, stage)
+        let p = plan(l, size, if first { l.moving && l.color } else { ready })
+        if ready && p.art.rows > 0 {
+            let _ = draw(stage, mut f, p.art, hemorrhage.stage.Shot { time: t, waste: spread(t), thread: p.thread, light: std.num.min(t * 3.0, 1.0) })
+        }
+        let room = size.cols - p.x - 1
+        let here = queue.with { mut q => q.here.clone() }
+        f.put(p.x, p.y, room, title(l, "scanning", p, t))
+        f.put(p.x, p.y + 2, room, "${l.stamp(hemorrhage.view.size(live.bytes.load(.Relaxed)))} found")
+        f.put(p.x, p.y + 3, room, l.gray(clip("${hemorrhage.view.grouped(live.files.load(.Relaxed))} files in ${hemorrhage.view.grouped(live.dirs.load(.Relaxed))} folders", room)))
+        let low = if p.x > 2 { p.foot } else { p.y + 4 }
+        f.put(2, low, size.cols - 3, l.dim(middle(hemorrhage.view.short(home, here), size.cols - 4)))
+        f.put(p.x, if p.x > 2 { p.y + 5 } else { low + 1 }, room, l.gray("q quit"))
+        f.send()
+        if first && l.moving { ready = has_art(stage) }
+        first = false
+        nap(now)
+    }
+}
+
+pub fn watch_wipe(l: Look, home: str, items: Vec<hemorrhage.scan.Item>, total: u64, live: hemorrhage.scan.Live, stage: std.sync.Mutex<hemorrhage.stage.Stage>, last: bool) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal } {
+    let begin = std.perf.now_ns()
+    let shown = if total == 0 { 0.0 } else { std.num.min(live.files.load(.Relaxed).to_f64() / total.to_f64(), 0.99) }
+    let trail = 1.0 - shown
+    let was = hemorrhage.term.Size { rows: 0, cols: 0 }
+    let ready = l.moving && has_art(stage)
+    loop {
+        let now = std.perf.now_ns()
+        let t = seconds(begin)
+        let over = live.over.load(.Acquire) != 0
+        if !over && live.stop.load(.Relaxed) == 0 && pressed_stop() { live.stop.store(1, .Relaxed) }
+        if over && !last { break }
+        let done = live.files.load(.Relaxed)
+        let part = if over { 1.0 } else if total == 0 { 0.0 } else { std.num.min(done.to_f64() / total.to_f64(), 0.99) }
+        shown += (part - shown) * 0.3
+        let level = 1.0 - shown
+        trail = std.num.max(level, trail - std.num.max((trail - level) * 0.07, 0.004))
+        if over && (!l.moving || live.stop.load(.Relaxed) != 0 || shown > 0.997) { break }
+        let size = hemorrhage.term.size()
+        let f = hemorrhage.term.Frame.new(l.color)
+        changed(mut was, size, mut f, stage)
+        let p = plan(l, size, ready)
+        if p.art.rows > 0 {
+            let _ = draw(stage, mut f, p.art, hemorrhage.stage.Shot { time: t, waste: 0.5 * (1.0 - shown), flow: 1.0 - shown * 0.7, thread: p.thread })
+        }
+        let room = size.cols - p.x - 1
+        let at = live.dirs.load(.Relaxed)
+        f.put(p.x, p.y, room, l.head("removing"))
+        let wide = std.num.min(room - 10, 32)
+        let wet = l.moving && l.color && (p.art.rows > 0 || size.rows >= 10)
+        let y = p.y + (if wet { 1u64 } else { 0 })
+        f.put(p.x, p.y + 2, room, "${l.blood(level, trail, wide)} ${(level * 100.0 + 0.5).floor().to_u64()}% left")
+        if wet { f.put(p.x, p.y + 3, room, hemorrhage.bleed.wound(l, t, level, wide)) }
+        f.put(p.x, y + 3, room, l.gray(clip("${hemorrhage.view.grouped(done)} items gone", room)))
+        let low = if p.x > 2 { p.foot } else { y + 4 }
+        f.put(2, low, size.cols - 3, if at < items.len() { l.dim(middle(hemorrhage.view.short(home, items[at].shown()), size.cols - 4)) } else { "" })
+        f.put(p.x, if p.x > 2 { y + 5 } else { low + 1 }, room, l.gray(if room < 20 { "q stop" } else { "q stop the bleeding" }))
+        f.send()
+        nap(now)
+    }
+}

@@ -1,0 +1,200 @@
+namespace hemorrhage.shield
+
+pub struct Names { exact: std.Set<str>, starts: Vec<str>, ends: Vec<str>, inside: Vec<str>, other: Vec<str>, anywhere: Vec<str> }
+
+pub fn names() -> Names {
+    let n = Names { exact: std.Set.new(), starts: [], ends: [], inside: [], other: [], anywhere: [] }
+    for x in hemorrhage.targets.NAMES.split("\n") {
+        if x.is_empty() { continue }
+        if x.starts_with("*") { n.anywhere.push(x.clone()) }
+        let stars = x.count("*")
+        if stars == 0 {
+            let _ = n.exact.insert(x.clone())
+        } else if stars == 1 && x.ends_with("*") {
+            n.starts.push(x[0..x.len() - 1].clone())
+        } else if stars == 1 && x.starts_with("*") {
+            n.ends.push(x[1..x.len()].clone())
+        } else if stars == 2 && x.starts_with("*") && x.ends_with("*") {
+            n.inside.push(x[1..x.len() - 1].clone())
+        } else {
+            n.other.push(x.clone())
+        }
+    }
+    n
+}
+
+pub fn Names.keeps(n: Names, name: str) -> bool {
+    if n.exact.contains(name) { return true }
+    for x in n.starts { if name.starts_with(x) { return true } }
+    for x in n.ends { if name.ends_with(x) { return true } }
+    for x in n.inside { if name.contains(x) { return true } }
+    for x in n.other { if hemorrhage.guard.fits(name, x) { return true } }
+    false
+}
+
+fn in_tree(low: str, tree: str) -> bool { "$low/".contains("/$tree/") }
+
+fn in_any(low: str, trees: Vec<str>) -> bool {
+    for t in trees { if in_tree(low, t) { return true } }
+    false
+}
+
+fn has(low: str, all: Vec<str>) -> bool {
+    for x in all { if low.contains(x) { return true } }
+    false
+}
+
+pub fn part_after(path: str, mark: str) -> str {
+    let at = path.find(mark) ?? path.len()
+    if at >= path.len() { return "" }
+    let rest = path[at + mark.len()..path.len()].clone()
+    let end = rest.find("/") ?? rest.len()
+    rest[0..end].clone()
+}
+
+fn tree_at(low: str, root: str) -> bool { low == root || low.starts_with("$root/") }
+
+fn is_agent_data(home: str, low: str) -> bool {
+    let h = hemorrhage.pick.lower(home)
+    let trees: Vec<str> = [".codex/sessions", ".codex/auth.json", ".codex/history.jsonl", ".codex/session_index.jsonl", ".codex/cache/session_index.jsonl", ".codex/cache/codex_app_directory", ".codex/archived_sessions", ".codex/sqlite", ".codex/memories", ".codex/attachments", ".codex/generated_images", ".codex/computer-use", ".codex/plugins", ".claude/projects", ".claude/file-history", ".claude/history.jsonl", ".claude/plans", ".claude/tasks", ".claude/plugins", ".claude/skills", ".claude/backups", ".claude/paste-cache", ".grok/sessions", ".gemini/antigravity", ".gemini/tmp"]
+    if in_any(low, trees) || low == "$h/.claude" { return true }
+    if low.contains("/.codex/state_") || low.contains("/.codex/logs_") { return low.contains(".sqlite") }
+    if in_tree(low, "library/logs/com.openai.codex") { return true }
+    if !in_tree(low, "library/application support/codex") { return false }
+    let mark = "/library/application support/codex/crashpad/pending/"
+    let at = low.find(mark) ?? low.len()
+    if at == low.len() { return true }
+    let rest = low[at + mark.len()..low.len()].clone()
+    rest.is_empty() || rest.contains("/")
+}
+
+fn is_kept_cache(low: str) -> bool {
+    let mark = "/library/caches/"
+    let at = low.find(mark) ?? low.len()
+    if at == low.len() { return false }
+    let rest = low[at + mark.len()..low.len()].clone()
+    if has(low, ["/library/caches/ms-playwright", "/library/caches/adobe ", "/library/caches/com.apple.siri."]) || rest.contains(" adobe") { return true }
+    let all: Vec<str> = ["camoufox", "cypress", "coursier", "cua-driver", "org.zellij-contributors.zellij", "docker-secrets-engine", "sirientitycache", "app.cotypist.cotypist", "com.displaylink.displaylinkuseragent", "com.lasersoft-imaging.silverfast9", "com.lasersoft-imaging.silverfast-9-installer", "com.apple.containermanagerd", "com.apple.homed", "com.apple.ap.adprivacyd", "familycircle", "com.apple.homekit", "com.apple.workflowkit.backgroundshortcutrunner.shortcutssandboxcache", "com.apple.siriactionsd.shortcutssandboxcache", "gippseudonymousid", "cctclearcutlogger"]
+    for x in all { if in_tree(low, "library/caches/$x") { return true } }
+    false
+}
+
+fn is_free_leaf(home: str, path: str) -> bool {
+    let codex = "$home/Library/Caches/Codex"
+    for a in ["Default", "codex-browser-app"] { for b in ["Cache", "Code Cache"] { if path.starts_with("$codex/$a/$b/") { return true } } }
+    let part = "$codex/Default/Partitions/"
+    if path.starts_with(part) {
+        let rest = path[part.len()..path.len()].clone()
+        let end = rest.find("/") ?? rest.len()
+        if end > 0 && end < rest.len() {
+            let leaf = rest[end..rest.len()].clone()
+            if leaf.starts_with("/Cache/") || leaf.starts_with("/Code Cache/") { return true }
+        }
+    }
+    let mcp = "$home/Library/Caches/ms-playwright-mcp/mcp-"
+    if !path.starts_with(mcp) { return false }
+    let rest = path[mcp.len()..path.len()].clone()
+    let end = rest.find("/") ?? rest.len()
+    if end == rest.len() { return false }
+    let leaf = rest[end..rest.len()].clone()
+    for b in ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"] { if leaf.starts_with("/Default/$b/") { return true } }
+    false
+}
+
+fn is_chat_cache(home: str, path: str) -> bool {
+    let root = "$home/Library/Containers/com.tencent.xinWeChat/Data"
+    if path.starts_with("$root/Documents/app_data/log/") || path.starts_with("$root/.wxapplet/WMPF/") { return true }
+    let web = "$root/Documents/app_data/radium/web/profiles/"
+    if !path.starts_with(web) { return false }
+    let rest = path[web.len()..path.len()].clone()
+    let end = rest.find("/") ?? rest.len()
+    if end == 0 || end == rest.len() { return false }
+    let leaf = rest[end + 1..rest.len()].clone()
+    for b in ["Cache/", "Service Worker/CacheStorage/"] { if leaf.starts_with(b) && leaf.len() > b.len() { return true } }
+    false
+}
+
+fn is_sensor(low: str) -> bool {
+    if !low.starts_with("/var/folders/") && !low.starts_with("/private/var/folders/") { return false }
+    has(low, ["com.crowdstrike.", "com.sentinelone.", "com.sentinel-labs.", "com.eset.", "com.jamf.", "com.jamfsoftware.", "com.paloaltonetworks.", "com.cisco.anyconnect", "com.cisco.secureclient", "com.alibaba.security.", "/c/com.native-instruments", "/c/com.avid.mediacomposer", "/c/com.paceap.eden.iloklicensemanager"])
+}
+
+fn is_kept_setting(low: str) -> bool {
+    if has(low, ["/byhost/com.apple.bluetooth.", "/byhost/com.apple.wifi."]) { return true }
+    has(low, ["/library/preferences/com.apple.networkextension", "/library/preferences/com.native-instruments", "/library/preferences/com.avid.mediacomposer", "/library/preferences/com.fabfilter.", "/library/preferences/com.paceap."])
+}
+
+fn is_system(low: str) -> bool {
+    let trees: Vec<str> = ["/system/", "/library/apple/", "/library/extensions/", "/library/keychains/", "/etc/", "/private/etc/", "/users/guest/", "/usr/", "/bin/", "/sbin/", "/dev/", "/var/db/", "/var/audit/", "/var/root/", "/private/var/db/", "/private/var/root/", "/private/var/audit/", "/cores/", "/network/"]
+    let whole = "$low/"
+    for t in trees { if whole.starts_with(t) && !whole.starts_with("/usr/local/") { return true } }
+    let exact: Vec<str> = ["", "/", "/library", "/library/application support", "/applications", "/applications/finder.app", "/applications/safari.app", "/volumes", "/opt", "/opt/homebrew", "/usr/local", "/users", "/users/shared", "/private", "/private/tmp", "/private/var", "/private/var/tmp", "/private/var/folders", "/tmp", "/var", "/home", "/net"]
+    exact.contains(low) || (low.starts_with("/users/") && low.count("/") == 2)
+}
+
+pub fn guards(home: str, path: str) -> bool {
+    if !path.starts_with("/") || path.contains("/../") || path.ends_with("/..") || path.contains("//") { return true }
+    let low = hemorrhage.pick.lower(path)
+    let h = hemorrhage.pick.lower(home)
+    if is_system(low) || low == h { return true }
+    if in_any(low, [".ssh", ".gnupg", ".aws", ".orbstack", ".cache/puppeteer", "library/logs/mole", "library/logs/hemorrhage"]) { return true }
+    for t in [".cache", ".config", ".local", ".local/bin", ".local/lib", ".local/share", ".local/state", "library", "library/caches", "library/logs", "library/containers", "library/group containers", "library/application support", "library/application scripts", "library/preferences", "library/preferences/byhost", "library/developer", "library/unity", "library/webkit", "library/httpstorages", "library/cookies", "library/launchagents", "library/application support/epic", "library/application support/caches", "library/application support/crashreporter", "library/application support/google", "library/caches/google", "desktop", "documents", "downloads", "pictures", "movies", "music", "public", "applications"] { if low == "$h/$t" { return true } }
+    if low.contains("dev.orbstack") && low.contains("/group containers/") { return true }
+    if has(low, ["systemsettings", "systempreferences", "controlcenter", "com.apple.settings", "com.apple.notes", "com.apple.finder", "com.apple.dock", "com.apple.visualintelligence", "com.apple.coreaudio", "com.apple.audio.", "coreaudiod", "/preferences/byhost/com.apple.bluetooth.", "/preferences/byhost/com.apple.wifi.", "/preferences/com.apple.networkextension"]) { return true }
+    if in_any(low, ["library/containers/com.apple.mediaanalysisd", "library/caches/sirientitycache", "library/suggestions", "library/application support/com.apple.idleassetsd", "library/application support/com.apple.wallpaper", "library/application support/steam", "library/application support/izotope", "library/mobile documents", "library/accounts", "library/keychains", "library/mail", "library/calendars", "library/contacts"]) { return true }
+    if is_sensor(low) { return true }
+    if low.starts_with("$h/library/preferences/") && has(low, ["/com.native-instruments", "/com.avid.mediacomposer", "/com.fabfilter.", "/com.paceap."]) { return true }
+    is_agent_data(home, low) || is_kept_cache(low)
+}
+
+pub fn is_critical(name: str) -> bool {
+    has(hemorrhage.pick.lower(name), ["backgroundtaskmanagement", "loginitems", "systempreferences", "systemsettings", "settings", "preferences", "controlcenter", "biometrickit", "sfl", "tcc"])
+}
+
+pub fn is_plain(path: str) -> bool {
+    for b in std.bytes.of_str(path) { if b < 32 || b == 127 { return false } }
+    true
+}
+
+pub fn is_critical_path(path: str) -> bool {
+    let low = hemorrhage.pick.lower(path)
+    if low.starts_with("/usr/local/") || low.starts_with("/opt/homebrew/") { return false }
+    let exact: Vec<str> = ["", "/", "/library", "/library/application support", "/applications", "/volumes", "/opt", "/opt/homebrew", "/users", "/users/shared", "/private", "/private/tmp", "/tmp", "/var", "/var/root", "/var/folders", "/private/var", "/private/var/tmp", "/private/var/folders", "/private/var/root", "/network", "/cores", "/home", "/net"]
+    if exact.contains(low) { return true }
+    for t in ["/var/root", "/private/var/root", "/bin", "/dev", "/sbin", "/usr", "/system", "/library/apple", "/library/extensions", "/library/keychains", "/applications/finder.app", "/applications/safari.app", "/users/guest", "/etc", "/private/etc", "/var/db", "/var/audit", "/private/var/db", "/private/var/audit"] { if tree_at(low, t) { return true } }
+    low.starts_with("/users/") && low.count("/") == 2
+}
+
+fn is_top(h: str, low: str) -> bool {
+    let tops: Vec<str> = [".cache", ".config", ".local", ".local/bin", ".local/lib", ".local/share", ".local/state", "library", "library/caches", "library/logs", "library/containers", "library/group containers", "library/application support", "library/developer", "library/unity", "library/application support/epic", "desktop", "documents", "downloads", "pictures", "movies", "music", "public", "applications"]
+    for t in tops { if low == "$h/$t" { return true } }
+    low.count("/") > 1 && has(hemorrhage.rules.split_last(low).0, ["/library/containers", "/library/group containers"]) && hemorrhage.rules.split_last(low).0.ends_with("containers")
+}
+
+pub fn Names.protects(n: Names, home: str, path: str) -> bool {
+    if !path.starts_with("/") || path.contains("/../") || path.ends_with("/..") || path.contains("//") || path.contains("/./") || path.ends_with("/.") { return true }
+    let low = hemorrhage.pick.lower(path)
+    let h = hemorrhage.pick.lower(home)
+    if is_system(low) || low == h || is_top(h, low) { return true }
+    if in_any(low, [".ssh", ".gnupg", ".aws", ".orbstack"]) { return true }
+    for t in [".prometheus/data", ".jupyter/runtime", ".yarn/berry/cache", ".gitconfig.lock"] { if tree_at(low, "$h/$t") { return true } }
+    for t in [".gitconfig.bak", ".config/fish/fish_history.bak", ".bash_history.bak", ".zsh_history.bak"] { if low.starts_with("$h/$t") { return true } }
+    if in_any(low, ["local extension settings", "sync extension settings", "managed extension settings", "extension state", "extension rules", "extension scripts", "service worker/scriptcache", "service worker/database"]) { return true }
+    if has(low, ["systemsettings", "systempreferences", "controlcenter", "com.apple.settings", "com.apple.notes", "com.apple.finder", "com.apple.dock", "com.apple.visualintelligence", "com.apple.coreaudio", "com.apple.audio.", "coreaudiod"]) { return true }
+    let shared = low.find("/library/group containers/") ?? low.len()
+    if shared < low.len() && "${low[shared..low.len()]}/".contains("dev.orbstack/") { return true }
+    let boxed = false
+    let id = part_after(path, "/Library/Containers/")
+    if id.is_empty() { id = part_after(path, "/Library/Group Containers/") }
+    if !id.is_empty() {
+        boxed = path.contains("/Data/Library/Caches/") || path.contains("/Data/tmp/") || is_chat_cache(home, path)
+        if !boxed && n.keeps(id) { return true }
+    }
+    if in_any(low, ["library/containers/com.apple.mediaanalysisd", "library/suggestions", "library/logs/mole", "library/accounts", "library/keychains", "library/mail", "library/calendars", "library/contacts", ".cache/puppeteer", "library/application support/com.apple.idleassetsd", "library/application support/com.apple.wallpaper", "library/application support/izotope", "library/audio/plug-ins", "library/application support/lasersoft imaging"]) { return true }
+    if low.contains("/mobile documents") || is_sensor(low) || is_kept_setting(low) || is_agent_data(home, low) { return true }
+    let free = is_free_leaf(home, path)
+    if !free && is_kept_cache(low) { return true }
+    if boxed || free { return false }
+    for x in n.anywhere { if hemorrhage.guard.fits(path, x) { return true } }
+    n.keeps(hemorrhage.rules.split_last(path).1)
+}

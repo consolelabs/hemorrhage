@@ -1,0 +1,62 @@
+namespace hemorrhage.kit
+
+pub struct Ctx { home: str, look: hemorrhage.screen.Look, real: bool, threads: u64, now: i64 }
+
+pub enum Ending { Done { code: u8 }, Left { note: str } }
+
+pub fn say(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(s) catch { std.sys.IoError { .. } => () }
+}
+
+pub fn complain(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("hemorrhage: $s") }
+
+pub fn summary(l: hemorrhage.screen.Look, heading: str, lines: Vec<str>) needs { std.sys.Stdio } {
+    say("\n  ${l.head(heading)}\n")
+    for x in lines { say("  $x\n") }
+    say("\n")
+}
+
+pub fn good(l: hemorrhage.screen.Look, s: str) needs { std.sys.Stdio } { say("  ✓ ${l.gray(s)}\n") }
+pub fn would(l: hemorrhage.screen.Look, s: str) needs { std.sys.Stdio } { say("  ${l.gray("○ $s")}\n") }
+pub fn bad(l: hemorrhage.screen.Look, s: str) needs { std.sys.Stdio } { say("  ${l.red("✗")} $s\n") }
+
+pub fn stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let s = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(s)
+}
+
+pub fn list(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { std.sys.Fs.list(path) catch { std.sys.IoError { .. } => [] } }
+
+pub fn text(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+}
+
+pub fn delete_file(path: str) -> bool needs { hemorrhage.mac.Sys } {
+    let (dir, name) = hemorrhage.rules.split_last(path)
+    if name.is_empty() || name == "." || name == ".." { return false }
+    let fd = hemorrhage.mac.open_dir(if dir.is_empty() { "/" } else { dir })
+    if fd < 0 { return false }
+    let ok = hemorrhage.mac.Sys.unlinkat(fd, std.bytes.of_str(hemorrhage.mac.c_path(name)), 0) == 0
+    let _ = hemorrhage.mac.Sys.close(fd)
+    ok
+}
+
+pub fn replace_text(path: str, text: str) -> bool needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Fs } {
+    try {
+        let there = hemorrhage.config.exists(path)
+        let real = if there { std.sys.Fs.resolve(path)? } else { path.clone() }
+        let mode: u32 = if there { std.sys.Fs.stat(real)?.mode.to_u32() & 4095 } else { 420 }
+        if there && !hemorrhage.config.is_file(real) { return false }
+        let tmp = "$real.hemorrhage-${hemorrhage.procs.Kernel.getpid()}"
+        std.sys.Fs.write_atomic(tmp, std.bytes.of_str(text))?
+        if hemorrhage.mac.Sys.chmod(std.bytes.of_str(hemorrhage.mac.c_path(tmp)), mode) != 0 {
+            let _ = delete_file(tmp)
+            return false
+        }
+        std.sys.Fs.rename(tmp, real)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}

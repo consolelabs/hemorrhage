@@ -1,0 +1,62 @@
+namespace hemorrhage.plist
+
+pub shareable extern service Objects {
+    fn sel(@ptr name: [u8]) -> u64 = "sel_registerName"
+    fn class(@ptr name: [u8]) -> u64 = "objc_getClass"
+    fn push() -> u64 = "objc_autoreleasePoolPush"
+    fn pop(pool: u64) = "objc_autoreleasePoolPop"
+    fn send(o: u64, s: u64) -> u64 = "objc_msgSend"
+    fn send1(o: u64, s: u64, a: u64) -> u64 = "objc_msgSend"
+    fn send2(o: u64, s: u64, a: u64, b: u64) -> u64 = "objc_msgSend"
+    fn text(o: u64, s: u64, @ptr a: [u8]) -> u64 = "objc_msgSend"
+    fn copy(o: u64, s: u64, @ptr mut a: [u8], n: u64, kind: u64) -> u8 = "objc_msgSend"
+    fn number(o: u64, s: u64) -> f64 = "objc_msgSend"
+}
+
+fn c(s: str) -> str { "$s\0" }
+fn sel(s: str) -> u64 needs { Objects } { Objects.sel(std.bytes.of_str(c(s))) }
+pub fn class(s: str) -> u64 needs { Objects } { Objects.class(std.bytes.of_str(c(s))) }
+pub fn call(o: u64, s: str) -> u64 needs { Objects } { if o == 0 { 0 } else { Objects.send(o, sel(s)) } }
+pub fn call1(o: u64, s: str, a: u64) -> u64 needs { Objects } { if o == 0 { 0 } else { Objects.send1(o, sel(s), a) } }
+pub fn call2(o: u64, s: str, a: u64, b: u64) -> u64 needs { Objects } { if o == 0 { 0 } else { Objects.send2(o, sel(s), a, b) } }
+pub fn number(o: u64, s: str) -> f64 needs { Objects } { if o == 0 { 0.0 } else { Objects.number(o, sel(s)) } }
+pub fn ns(s: str) -> u64 needs { Objects } { Objects.text(class("NSString"), sel("stringWithUTF8String:"), std.bytes.of_str(c(s))) }
+
+pub fn is(o: u64, kind: str) -> bool needs { Objects } { o != 0 && (call1(o, "isKindOfClass:", class(kind)) & 255) != 0 }
+
+pub fn text(o: u64) -> str needs { Objects } {
+    if !is(o, "NSString") { return "" }
+    let n = call1(o, "lengthOfBytesUsingEncoding:", 4) + 1
+    if n > 1000000 { return "" }
+    let buf: Vec<u8> = std.Vec.filled(n, 0u8)
+    if (Objects.copy(o, sel("getCString:maxLength:encoding:"), mut buf, n, 4) & 1) == 0 { return "" }
+    std.text.from_utf8_slice(buf.view_of()[0..n - 1]) ?? ""
+}
+
+pub fn forms(path: str) -> Vec<str> needs { Objects } {
+    let out: Vec<str> = [path.clone()]
+    let plain = true
+    for b in std.bytes.of_str(path) { if b > 126 { plain = false } }
+    if plain { return out }
+    let pool = Objects.push()
+    for way in ["precomposedStringWithCanonicalMapping", "decomposedStringWithCanonicalMapping"] {
+        let x = text(call(ns(path), way))
+        if !x.is_empty() && !out.contains(x) { out.push(x) }
+    }
+    Objects.pop(pool)
+    out
+}
+
+pub fn load(path: str) -> u64 needs { Objects } { call1(class("NSDictionary"), "dictionaryWithContentsOfFile:", ns(path)) }
+pub fn get(o: u64, key: str) -> u64 needs { Objects } { if is(o, "NSDictionary") { call1(o, "objectForKey:", ns(key)) } else { 0 } }
+pub fn keys(o: u64) -> u64 needs { Objects } { if is(o, "NSDictionary") { call(o, "allKeys") } else { 0 } }
+pub fn count(o: u64) -> u64 needs { Objects } { if is(o, "NSArray") { call(o, "count") } else { 0 } }
+pub fn at(o: u64, i: u64) -> u64 needs { Objects } { call1(o, "objectAtIndex:", i) }
+pub fn whole(o: u64) -> i64 needs { Objects } { if is(o, "NSNumber") { number(o, "doubleValue").to_i64() } else { -1 } }
+
+pub fn is_integer(o: u64) -> bool needs { Objects } {
+    if !is(o, "NSNumber") || is(o, "__NSCFBoolean") { return false }
+    let kind = text(call1(class("NSString"), "stringWithUTF8String:", call(o, "objCType")))
+    let all: Vec<str> = ["c", "s", "i", "l", "q", "C", "S", "I", "L", "Q"]
+    all.contains(kind)
+}

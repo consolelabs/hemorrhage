@@ -1,0 +1,265 @@
+namespace hemorrhage.procs
+
+pub shareable extern service Kernel {
+    fn list(@ptr mut out: [u8], bytes: i32) -> i32 = "proc_listallpids"
+    fn info(pid: i32, kind: i32, arg: u64, @ptr mut out: [u8], bytes: i32) -> i32 = "proc_pidinfo"
+    fn file(pid: i32, fd: i32, kind: i32, @ptr mut out: [u8], bytes: i32) -> i32 = "proc_pidfdinfo"
+    fn path(pid: i32, @ptr mut out: [u8], bytes: u32) -> i32 = "proc_pidpath"
+    fn sysctl(@ptr name: [i32], n: u32, @ptr mut out: [u8], mut size: Size, @ptr new: [u8], len: u64) -> i32 = "sysctl"
+    fn kill(pid: i32, how: i32) -> i32 = "kill"
+    fn getpid() -> i32 = "getpid"
+    fn getuid() -> u32 = "getuid"
+}
+
+@repr(C)
+pub struct Size { n: u64 }
+
+pub struct Proc { pid: u32, parent: u32, uid: u32, name: str, path: str, args: Vec<str>, folder: str, ours: bool, start: str = "" }
+
+pub struct Procs { all: Vec<Proc>, files: Vec<str> }
+
+fn text_at(buf: Vec<u8>, at: u64, most: u64) -> str {
+    let end = at
+    while end < at + most && end < buf.len() && buf[end] != 0 { end += 1 }
+    std.text.from_utf8_lossy(buf.view_of()[at..end])
+}
+
+fn args_of(pid: i32, mut buf: Vec<u8>, mut start: str) -> Vec<str> needs { Kernel } {
+    let out: Vec<str> = []
+    let size = Size { n: buf.len() }
+    let none: Vec<u8> = []
+    if Kernel.sysctl([1, 49, pid], 3, mut buf, mut size, none, 0) != 0 || size.n < 8 { return out }
+    let left = std.bytes.load_u32_le(buf, 0)
+    let at: u64 = 4
+    start = text_at(buf, at, size.n - at)
+    while at < size.n && buf[at] != 0 { at += 1 }
+    while at < size.n && buf[at] == 0 { at += 1 }
+    while left > 0 && at < size.n {
+        let s = text_at(buf, at, size.n - at)
+        while at < size.n && buf[at] != 0 { at += 1 }
+        at += 1
+        out.push(s)
+        left -= 1
+    }
+    out
+}
+
+fn is_shell(name: str) -> bool {
+    let shells: Vec<str> = ["bash", "zsh", "sh", "dash", "ksh", "fish", "tcsh", "csh"]
+    shells.contains(if name.starts_with("-") { name[1..name.len()].clone() } else { name.clone() })
+}
+
+pub fn snapshot(deep: bool) -> Procs needs { Kernel } {
+    let ids: Vec<u8> = std.Vec.filled(65536u64, 0u8)
+    let n = Kernel.list(mut ids, 65536)
+    let me = Kernel.getuid()
+    let own = Kernel.getpid().to_u32()
+    let small: Vec<u8> = std.Vec.filled(4096u64, 0u8)
+    let big: Vec<u8> = std.Vec.filled(1048576u64, 0u8)
+    let p = Procs { all: [], files: [] }
+    let seen: std.Set<str> = std.Set.new()
+    for i in 0..std.num.max(n, 0).to_u64() {
+        let pid = std.bytes.load_i32_le(ids, i * 4)
+        if pid <= 0 { continue }
+        let q = Proc { pid: pid.to_u32(), parent: 0, uid: 0, name: "", path: "", args: [], folder: "", ours: false }
+        if Kernel.info(pid, 3, 0, mut small, 136) > 0 {
+            q.parent = std.bytes.load_u32_le(small, 16)
+            q.uid = std.bytes.load_u32_le(small, 20)
+            q.name = text_at(small, 64, 32)
+            if q.name.is_empty() { q.name = text_at(small, 48, 16) }
+        } else if Kernel.info(pid, 13, 0, mut small, 64) > 0 {
+            q.parent = std.bytes.load_u32_le(small, 4)
+            q.uid = std.bytes.load_u32_le(small, 36)
+            q.name = text_at(small, 16, 16)
+        } else {
+            continue
+        }
+        if Kernel.path(pid, mut small, 4096) > 0 { q.path = text_at(small, 0, 4096) }
+        let start = ""
+        q.args = args_of(pid, mut big, mut start)
+        q.start = start
+        if q.uid == me && Kernel.info(pid, 9, 0, mut small, 2352) > 0 { q.folder = text_at(small, 152, 1024) }
+        p.all.push(move q)
+    }
+    let chain = own
+    let first = true
+    for _ in 0..64 {
+        let next: u32 = 0
+        for i in 0..p.all.len() {
+            if p.all[i].pid == chain && (first || is_shell(p.all[i].name)) {
+                p.all[i].ours = true
+                next = p.all[i].parent
+            }
+        }
+        first = false
+        if next == 0 { break }
+        chain = next
+    }
+    let grew = true
+    while grew {
+        grew = false
+        let family: Vec<u32> = [own]
+        for q in p.all { if q.ours && q.pid != own && !is_shell(q.name) { family.push(q.pid) } }
+        for i in 0..p.all.len() {
+            if !p.all[i].ours && family.contains(p.all[i].parent) {
+                p.all[i].ours = true
+                grew = true
+            }
+        }
+    }
+    if !deep { return p }
+    for q in p.all {
+        if q.uid != me || q.ours { continue }
+        let pid = q.pid.to_i32()
+        let got = Kernel.info(pid, 1, 0, mut big, 1048576)
+        let fds: Vec<i32> = []
+        let ports: Vec<i32> = []
+        for k in 0..(std.num.max(got, 0) / 8).to_u64() {
+            if std.bytes.load_u32_le(big, k * 8 + 4) == 1 { fds.push(std.bytes.load_i32_le(big, k * 8)) }
+            if std.bytes.load_u32_le(big, k * 8 + 4) == 2 { ports.push(std.bytes.load_i32_le(big, k * 8)) }
+        }
+        for fd in fds {
+            if Kernel.file(pid, fd, 2, mut small, 1200) > 0 { let _ = seen.insert(text_at(small, 176, 1024)) }
+        }
+        for fd in ports {
+            if Kernel.file(pid, fd, 3, mut small, 792) > 0 && std.bytes.load_u32_le(small, 184) == 1 && small[282] == '/' { let _ = seen.insert(text_at(small, 282, 104)) }
+        }
+        let at: u64 = 0
+        while Kernel.info(pid, 22, at, mut small, 1272) > 0 {
+            let next = std.bytes.load_u64_le(small, 80) + std.bytes.load_u64_le(small, 88)
+            if next <= at { break }
+            at = next
+            let _ = seen.insert(text_at(small, 248, 1024))
+        }
+    }
+    seen.for_each { s => p.files.push(s.clone()) }
+    p
+}
+
+pub fn Procs.add_missing(mut p: Procs, said: Map<str, str>) needs { Kernel } {
+    let known: std.Set<str> = std.Set.new()
+    for q in p.all { let _ = known.insert("${q.pid}") }
+    let small: Vec<u8> = std.Vec.filled(4096, 0u8)
+    for k in said.keys() {
+        if known.contains(k) { continue }
+        let text = said.get(k) ?? ""
+        let pid = std.text.parse_u64(k) ?? 0
+        let first = text.split(" ")[0].clone()
+        let q = Proc { pid: pid.to_u32(), parent: 0, uid: 0, name: hemorrhage.rules.split_last(first).1.clone(), path: "", args: [text.clone()], folder: "", ours: false, start: first.clone() }
+        if pid > 0 && Kernel.path(pid.to_i32(), mut small, 4096) > 0 { q.path = text_at(small, 0, 4096) }
+        p.all.push(move q)
+    }
+}
+
+pub fn within(folder: str, path: str) -> bool { path == folder || (path.len() > folder.len() && path.byte(folder.len()) == '/' && path.starts_with(folder)) }
+
+fn low(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    for i in 0..raw.len() {
+        if raw[i] >= 'A' && raw[i] <= 'Z' { raw[i] += 32 }
+    }
+    std.text.from_utf8(raw) ?? s.clone()
+}
+
+fn ends_name(b: u8) -> bool { !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '.' || b == '_' || b == '-') }
+
+fn next_letter(text: str, at: u64) -> u64 {
+    let to = at + 1
+    while to < text.len() && !std.text.is_char_boundary(text, to) { to += 1 }
+    to
+}
+
+pub fn mentions(text: str, name: str) -> bool {
+    let from: u64 = 0
+    while from + name.len() <= text.len() {
+        let at = text.find_from(name, from) ?? text.len()
+        if at == text.len() { return false }
+        let end = at + name.len()
+        let starts = at == 0 || text.byte(at - 1) == '/' || text.byte(at - 1) == '=' || text.byte(at - 1) <= ' '
+        if starts && (end == text.len() || ends_name(text.byte(end))) { return true }
+        from = next_letter(text, at)
+    }
+    false
+}
+
+pub fn Procs.mentioned(p: Procs, name: str) -> bool {
+    for q in p.all {
+        if q.ours { continue }
+        for a in q.args { if mentions(low(a), low(name)) { return true } }
+    }
+    false
+}
+
+fn bare_word(w: str) -> (str, bool) {
+    let at = w.find("=") ?? 0
+    if at == 0 { return (w.clone(), false) }
+    let head = w[0..at].clone()
+    for i in 0..head.len() { if ends_name(head.byte(i)) || head.byte(i) == '.' { return (w.clone(), false) } }
+    if !head.starts_with("-") && (head.contains("-") || (head.byte(0) >= '0' && head.byte(0) <= '9')) { return (w.clone(), false) }
+    (w[at + 1..w.len()].clone(), !head.starts_with("-"))
+}
+
+pub fn names_path(arg: str, path: str) -> bool {
+    if arg.len() < path.len() { return false }
+    let a = low(arg)
+    let p = low(path)
+    let from: u64 = 0
+    while from + p.len() <= a.len() {
+        let at = a.find_from(p, from) ?? a.len()
+        if at == a.len() { return false }
+        let end = at + p.len()
+        if end == a.len() || ends_name(a.byte(end)) { return true }
+        from = next_letter(a, at)
+    }
+    false
+}
+
+pub fn Procs.uses(p: Procs, path: str) -> bool {
+    for f in p.files { if within(low(path), low(f)) { return true } }
+    for q in p.all {
+        if q.ours { continue }
+        if within(low(path), low(q.folder)) || within(low(path), low(q.path)) { return true }
+        for a in q.args { if names_path(a, path) { return true } }
+    }
+    false
+}
+
+fn joined(folder: str, rel: str) -> str {
+    let parts: Vec<str> = []
+    for x in "$folder/$rel".split("/") {
+        if x.is_empty() || x == "." { continue }
+        if x == ".." { let _ = parts.pop() ?? "" } else { parts.push(x.clone()) }
+    }
+    let out = ""
+    for x in parts { out.push("/$x") }
+    out
+}
+
+pub fn Procs.working_in(p: Procs, project: str) -> bool {
+    let target = low(project)
+    let name = hemorrhage.rules.split_last(target).1
+    let loose = target.contains(" ")
+    for b in std.bytes.of_str(target) { if b > 126 { loose = true } }
+    for q in p.all {
+        if q.ours { continue }
+        if within(target, low(q.folder)) { return true }
+        for a in q.args {
+            if names_path(a, project) || (loose && mentions(low(a), name)) { return true }
+            for w in std.text.split_whitespace(low(a)) {
+                let (x, set) = bare_word(w)
+                if x.is_empty() || x.starts_with("/") || !"/$x/".contains("/$name/") { continue }
+                if set || q.folder.is_empty() || within(target, joined(low(q.folder), x)) { return true }
+            }
+        }
+    }
+    false
+}
+
+pub fn Procs.running(p: Procs, name: str) -> bool {
+    for q in p.all {
+        if q.name == name { return true }
+        let (_, last) = hemorrhage.rules.split_last(q.path)
+        if last == name { return true }
+    }
+    false
+}

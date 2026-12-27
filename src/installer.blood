@@ -1,0 +1,192 @@
+namespace hemorrhage.installer
+
+pub struct File { path: str, name: str, label: str, size: u64, dev: u64, inode: u64, changed: i64, links: u64 }
+
+fn places(home: str) -> Vec<(str, str)> {
+    [
+        ("$home/Downloads", "Downloads"),
+        ("$home/Desktop", "Desktop"),
+        ("$home/Documents", "Documents"),
+        ("$home/Public", "Public"),
+        ("$home/Library/Downloads", "Library"),
+        ("/Users/Shared", "Shared"),
+        ("/Users/Shared/Downloads", "Shared"),
+        ("$home/Library/Caches/Homebrew", "Homebrew"),
+        ("$home/Library/Application Support/Telegram Desktop", "Telegram"),
+        ("$home/Downloads/Telegram Desktop", "Downloads"),
+    ]
+}
+
+fn has_end(low: str, all: Vec<str>) -> bool {
+    for e in all { if low.ends_with(e) { return true } }
+    false
+}
+
+pub fn is_installer(name: str) -> bool { has_end(hemorrhage.pick.lower(name), [".dmg", ".pkg", ".mpkg", ".iso", ".xip"]) }
+
+pub fn names_installer(entry: str) -> bool {
+    let whole = "$entry/"
+    for e in [".app/", ".pkg/", ".dmg/", ".xip/"] { if whole.contains(e) { return true } }
+    false
+}
+
+pub fn directory_end(tail: std.bytes.Bytes) -> Option<(u64, u64, u64)> {
+    let raw = tail.view_of()
+    if raw.len() < 22 { return .None }
+    let at = raw.len() - 22
+    loop {
+        if std.bytes.load_u32_le(raw, at) == 101010256 {
+            return .Some((std.bytes.load_u16_le(raw, at + 10).to_u64(), std.bytes.load_u32_le(raw, at + 12).to_u64(), std.bytes.load_u32_le(raw, at + 16).to_u64()))
+        }
+        if at == 0 { return .None }
+        at -= 1
+    }
+}
+
+fn holds_installer(path: str, size: u64) -> bool needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer { std.sys.Fs.close_quiet(move fd) }
+        let most = std.num.min(size, 65557)
+        let tail = std.bytes.Bytes.with_capacity(most)
+        if std.sys.Fs.read_at(fd, size - most, most, mut tail)? != most { return false }
+        let found = false
+        if directory_end(tail) is .Some(end) {
+            if end.0 == 65535 || end.2 >= 4294967295 || end.2 + end.1 > size { return false }
+            let want = std.num.min(end.1, 262144)
+            let dir = std.bytes.Bytes.with_capacity(want)
+            if std.sys.Fs.read_at(fd, end.2, want, mut dir)? != want { return false }
+            let raw = dir.view_of()
+            let at: u64 = 0
+            for _ in 0..std.num.min(end.0, 50) {
+                if at + 46 > raw.len() || std.bytes.load_u32_le(raw, at) != 33639248 { return false }
+                let n = std.bytes.load_u16_le(raw, at + 28).to_u64()
+                let skip = n + std.bytes.load_u16_le(raw, at + 30).to_u64() + std.bytes.load_u16_le(raw, at + 32).to_u64()
+                if at + 46 + n > raw.len() { return false }
+                if names_installer(std.text.from_utf8_lossy(raw[at + 46..at + 46 + n])) { found = true }
+                at += 46 + skip
+            }
+        }
+        found
+    } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn shown_name(name: str, label: str) -> str {
+    if label != "Homebrew" || name.len() < 67 || name.byte(64) != '-' || name.byte(65) != '-' { return name.clone() }
+    let raw = std.bytes.of_str(name)
+    for i in 0..64 { if !((raw[i] >= '0' && raw[i] <= '9') || (raw[i] >= 'a' && raw[i] <= 'f')) { return name.clone() } }
+    name[66..name.len()].clone()
+}
+
+fn look(home: str, names: hemorrhage.shield.Names, dir: str, label: str, deep: u64, mut out: Vec<File>, mut seen: std.Set<str>) needs { std.sys.Fs } {
+    for e in hemorrhage.kit.list(dir) {
+        let path = "$dir/${e.name}"
+        if e.kind == std.sys.FileKind.Dir {
+            if deep > 1 { look(home, names, path, label, deep - 1, mut out, mut seen) }
+            continue
+        }
+        if e.kind != std.sys.FileKind.File { continue }
+        let zip = hemorrhage.pick.lower(e.name).ends_with(".zip")
+        if !zip && !is_installer(e.name) { continue }
+        if seen.contains(path) || names.protects(home, path) { continue }
+        if hemorrhage.kit.stat(path) is .Some(st) {
+            if zip && !holds_installer(path, st.len) { continue }
+            let _ = seen.insert(path.clone())
+            out.push(File { path, name: shown_name(e.name, label), label: label.clone(), size: st.len, dev: st.dev, inode: st.inode, changed: st.modified.ns, links: st.nlink })
+        }
+    }
+}
+
+pub fn find(home: str) -> Vec<File> needs { std.sys.Fs } {
+    let out: Vec<File> = []
+    let seen: std.Set<str> = std.Set.new()
+    let names = hemorrhage.shield.names()
+    for p in places(home) {
+        if !hemorrhage.config.is_folder(p.0) { continue }
+        let dir = std.sys.Fs.resolve(p.0) catch { std.sys.IoError { .. } => continue }
+        look(home, names, dir, p.1, 2, mut out, mut seen)
+    }
+    out.sort_by { a, b => a.path.cmp(b.path) }
+    out
+}
+
+pub fn menu_of(home: str, files: Vec<File>, now: i64) -> hemorrhage.pick.Menu {
+    let m = hemorrhage.pick.Menu { rows: [], at: 0, top: 0, query: "", note: "", projects: false, title: "installer", one: "file", many: "files", side: 10, strict: true }
+    for i in 0..files.len() {
+        let f = files[i]
+        m.rows.push(hemorrhage.pick.Row { item: i, group: i, place: hemorrhage.journal.escape(f.name), label: f.label.clone(), size: f.size, kept: 0, age: hemorrhage.view.age(f.changed / 1000000000, now), path: hemorrhage.view.short(home, f.path), on: false })
+    }
+    m
+}
+
+fn same(f: File) -> str needs { std.sys.Fs } {
+    if hemorrhage.kit.stat(f.path) is .Some(st) {
+        if st.kind != std.sys.FileKind.File || st.dev != f.dev || st.inode != f.inode || st.modified.ns != f.changed || st.len != f.size { return "it changed since the scan" }
+        return ""
+    }
+    "it's already gone"
+}
+
+pub fn drop(c: hemorrhage.kit.Ctx, files: Vec<File>, dry: bool) -> u8 needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let l = c.look
+    let names = hemorrhage.shield.names()
+    let log = hemorrhage.journal.plain(c.home, if dry { "installer-dry-run" } else { "installer" })
+    let bytes: u64 = 0
+    let done: u64 = 0
+    hemorrhage.kit.say("\n")
+    for f in files {
+        let short = hemorrhage.view.short(c.home, f.path)
+        let why = same(f)
+        if why.is_empty() && names.protects(c.home, f.path) { why = "it's protected" }
+        if why.is_empty() && !dry && (!hemorrhage.kit.delete_file(f.path) || hemorrhage.config.exists(f.path)) { why = "macOS refused" }
+        if !why.is_empty() {
+            log.row("FAILED", f.path, why)
+            log.audit("permanent", f.size, "error", f.path)
+            hemorrhage.kit.bad(l, "$short, kept: $why.")
+            continue
+        }
+        done += 1
+        if f.links < 2 { bytes += f.size }
+        log.audit("permanent", f.size, if dry { "dry-run" } else { "ok" }, f.path)
+        if !dry { log.row("REMOVED", f.path, hemorrhage.view.size(f.size)) }
+        if dry { hemorrhage.kit.would(l, "$short, ${hemorrhage.view.size(f.size)}") } else { hemorrhage.kit.good(l, "$short, ${hemorrhage.view.size(f.size)}") }
+    }
+    log.save(done, bytes)
+    let whole = done == files.len()
+    hemorrhage.kit.summary(l, if dry { "dry run" } else if whole { "installer complete" } else { "installer incomplete" }, [
+        if dry { "${l.stamp(hemorrhage.view.size(bytes))} would go. nothing was deleted." } else { "${hemorrhage.bleed.smear(l, l.stamp(hemorrhage.view.size(bytes)))} gone." },
+        l.gray("${hemorrhage.view.count(done, "file", "files")}, ${hemorrhage.view.size(hemorrhage.mac.free_space(c.home))} free"),
+    ])
+    if whole { 0 } else { 1 }
+}
+
+pub fn perform(c: hemorrhage.kit.Ctx, dry: bool, mut t: hemorrhage.term.Term) -> hemorrhage.kit.Ending needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    hemorrhage.screen.wait(c.look, "installer", "looking for installer files")
+    let files = find(c.home)
+    if files.len() == 0 {
+        t.close()
+        hemorrhage.kit.summary(c.look, "installer complete", ["no installer files found.", c.look.gray("${hemorrhage.view.size(hemorrhage.mac.free_space(c.home))} free")])
+        return .Done { code: 0 }
+    }
+    let m = menu_of(c.home, files, c.now)
+    if !hemorrhage.pick.choose(c.look, mut t, mut m) || m.totals().1 == 0 || !hemorrhage.pick.confirm(c.look, mut t, m, dry) { return .Left { note: "nothing was deleted." } }
+    let chosen: Vec<File> = []
+    for r in m.rows { if r.on { chosen.push(files[r.item].clone()) } }
+    t.close()
+    .Done { code: drop(c, chosen, dry) }
+}
+
+pub fn print(c: hemorrhage.kit.Ctx) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let files = find(c.home)
+    if files.len() == 0 {
+        hemorrhage.kit.say("no installer files found.\n")
+        return 0
+    }
+    let sum: u64 = 0
+    for f in files {
+        sum += f.size
+        hemorrhage.kit.say("${hemorrhage.view.right(hemorrhage.view.size(f.size), 10)}  ${hemorrhage.view.left(f.label, 10)}  ${hemorrhage.view.short(c.home, f.path)}\n")
+    }
+    hemorrhage.kit.say("${hemorrhage.view.count(files.len(), "file", "files")}, ${hemorrhage.view.size(sum)}. nothing was deleted. run hemorrhage installer in a terminal to pick what goes.\n")
+    0
+}

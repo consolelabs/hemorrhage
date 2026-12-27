@@ -1,0 +1,54 @@
+namespace hemorrhage.mark
+
+const DROP: str = "....##....|...####...|..######..|.########.|##########|##########|.########.|...####..."
+const H: str = "###..###|###..###|###..###|########|###..###|###..###|###..###|###..###"
+const E: str = "#######|###....|###....|######.|###....|###....|###....|#######"
+const M: str = "###.....###|####...####|#####.#####|###########|###.###.###|###..#..###|###.....###|###.....###"
+const O: str = ".######.|###..###|###..###|###..###|###..###|###..###|###..###|.######."
+const R: str = "#######.|###..###|###..###|###..###|#######.|###.###.|###..###|###..###"
+const A: str = "..####..|..####..|.##..##.|.##..##.|.##..##.|########|###..###|###..###"
+const G: str = ".######.|###..###|###.....|###.....|###.####|###..###|###..###|.######."
+
+pub const WIDTH: u64 = 52
+pub const HEIGHT: u64 = 4
+
+fn lines(drop: str) -> Vec<str> {
+    let out: Vec<str> = ["", "", "", "", "", "", "", ""]
+    let parts: Vec<str> = [drop.clone(), H, E, M, O, R, R, H, A, G, E]
+    for p in 0..parts.len() {
+        let y: u64 = 0
+        let gap = if p == 0 { "..." } else { "." }
+        for i in 0..parts[p].len() {
+            let c = parts[p].byte(i)
+            if c == '|' {
+                out[y].push(gap)
+                y += 1
+            } else {
+                out[y].push(if c == '#' { "#" } else { "." })
+            }
+        }
+        out[y].push(gap)
+    }
+    out
+}
+
+pub fn rows() -> Vec<str> {
+    let marks: Vec<str> = [" ", "▘", "▝", "▀", "▖", "▌", "▞", "▛", "▗", "▚", "▐", "▜", "▄", "▙", "▟", "█"]
+    let all = lines(DROP)
+    let out: Vec<str> = []
+    for y in 0..HEIGHT {
+        let row = ""
+        let x: u64 = 0
+        while x + 1 < all[y * 2].len() {
+            let k: u64 = 0
+            if all[y * 2].byte(x) == '#' { k += 1 }
+            if all[y * 2].byte(x + 1) == '#' { k += 2 }
+            if all[y * 2 + 1].byte(x) == '#' { k += 4 }
+            if all[y * 2 + 1].byte(x + 1) == '#' { k += 8 }
+            row.push(marks[k])
+            x += 2
+        }
+        out.push(row)
+    }
+    out
+}

@@ -1,0 +1,60 @@
+namespace hemorrhage.rest
+
+pub struct Done { key: str, at: i64 }
+
+pub const DAY: i64 = 86400
+pub const GROWN: u64 = 200000000
+const MOST: u64 = 4000
+
+fn file(home: str) -> str { "${hemorrhage.journal.folder(home)}/cleaned" }
+
+pub fn key_of(it: hemorrhage.scan.Item) -> str {
+    let at = if it.run.len() > 0 {
+        it.command()
+    } else if it.what == "User app cache" || it.what == "User app logs" || !it.group.is_empty() {
+        it.shown()
+    } else {
+        ""
+    }
+    "${hemorrhage.journal.escape(it.what)}\t${hemorrhage.journal.escape(at)}"
+}
+
+pub fn load(home: str, now: i64) -> Vec<Done> needs { std.sys.Fs } {
+    let out: Vec<Done> = []
+    for line in hemorrhage.kit.text(file(home)).split("\n") {
+        let part = line.split("\t")
+        if part.len() != 3 { continue }
+        let at = std.num.parse_i64(part[0]) ?? 0
+        if at > now || now - at > 7 * DAY { continue }
+        out.push(Done { key: "${part[1]}\t${part[2]}", at })
+    }
+    out
+}
+
+pub fn is_resting(all: Vec<Done>, it: hemorrhage.scan.Item, now: i64) -> bool {
+    let key = key_of(it)
+    let part = it.flags & hemorrhage.scan.PART != 0
+    for d in all {
+        if d.key != key { continue }
+        if part { return true }
+        if now - d.at < DAY && it.bytes <= GROWN && std.num.max(it.newest, it.id.changed) >= d.at - 60 { return true }
+    }
+    false
+}
+
+pub fn save(home: str, now: i64, items: Vec<hemorrhage.scan.Item>) needs { std.sys.Fs } {
+    if items.len() == 0 { return }
+    let fresh: std.Set<str> = std.Set.new()
+    let text = ""
+    for it in items {
+        let key = key_of(it)
+        let _ = fresh.insert(key.clone())
+        text.push("$now\t$key\n")
+    }
+    let old = load(home, now)
+    for i in 0..std.num.min(old.len(), MOST) { if !fresh.contains(old[i].key) { text.push("${old[i].at}\t${old[i].key}\n") } }
+    try {
+        std.sys.Fs.make_dir_all(hemorrhage.journal.folder(home))?
+        std.sys.Fs.write_atomic(file(home), std.bytes.of_str(text))?
+    } catch { std.sys.IoError { .. } => () }
+}

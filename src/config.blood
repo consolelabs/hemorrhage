@@ -1,0 +1,249 @@
+namespace hemorrhage.config
+
+pub fn folder(home: str) -> str { "$home/.config/hemorrhage" }
+
+pub fn find(home: str, name: str) -> str needs { std.sys.Fs } {
+    let places: Vec<str> = ["${folder(home)}/$name", "$home/.config/mole/$name"]
+    for p in places {
+        if std.sys.Fs.exists(p) catch { std.sys.IoError { .. } => false } { return p.clone() }
+    }
+    ""
+}
+
+pub fn lines(path: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    let out: Vec<str> = []
+    for l in raw.split("\n") {
+        let t = l.trim()
+        if !t.is_empty() && !t.starts_with("#") { out.push(t.clone()) }
+    }
+    .Some(out)
+}
+
+pub fn full(home: str, path: str) -> str {
+    if path == "~" { return home.clone() }
+    if path.starts_with("~/") { return "$home${path[1..path.len()]}" }
+    path.clone()
+}
+
+fn real(path: str) -> str needs { std.sys.Fs } { on_disk(std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => path.clone() }) }
+
+fn node_at(path: str) -> (u64, u64) needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return (0, 0) }
+    (st.dev, st.inode)
+}
+
+pub fn on_disk(path: str) -> str needs { std.sys.Fs } {
+    if !path.starts_with("/") { return path.clone() }
+    let out = ""
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        let dir = if out.is_empty() { "/" } else { out.clone() }
+        let all = entries(dir)
+        let name = part.clone()
+        let same = false
+        for e in all { if e.name == part { same = true } }
+        if !same {
+            let node = node_at("$out/$part")
+            let twins: Vec<str> = []
+            for e in all { if node.1 != 0 && node_at("$out/${e.name}") == node { twins.push(e.name.clone()) } }
+            if twins.len() == 1 { name = twins[0].clone() }
+        }
+        out.push("/$name")
+    }
+    if out.is_empty() { "/" } else { out }
+}
+
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    st.kind == std.sys.FileKind.Dir
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } {
+    let _ = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+pub fn there(path: str) -> bool needs { std.sys.Fs } {
+    let end = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
+    exists(end)
+}
+
+pub fn can_enter(path: str) -> bool needs { std.sys.Fs } { exists("$path/.") }
+
+fn presence(path: str) -> i32 needs { std.sys.Fs } {
+    let parts: Vec<str> = []
+    for x in path.split("/") { if !x.is_empty() { parts.push(x.clone()) } }
+    let at = ""
+    for i in 0..parts.len() {
+        at = "$at/${parts[i]}"
+        let st = std.sys.Fs.lstat(at) catch { std.sys.IoError { kind, .. } => return match kind {
+            .NotFound => 0,
+            _ => -1,
+        } }
+        let kind = st.kind
+        if kind == std.sys.FileKind.Symlink {
+            let end = std.sys.Fs.resolve(at) catch { std.sys.IoError { .. } => return -1 }
+            let far = std.sys.Fs.lstat(end) catch { std.sys.IoError { .. } => return -1 }
+            kind = far.kind
+        }
+        if i + 1 < parts.len() && kind != std.sys.FileKind.Dir { return -1 }
+        if i + 1 == parts.len() && kind != std.sys.FileKind.File { return -1 }
+    }
+    1
+}
+
+pub fn is_absent(path: str) -> bool needs { std.sys.Fs } { presence(path) == 0 }
+
+pub fn is_unsure(path: str) -> bool needs { std.sys.Fs } { presence(path) < 0 }
+
+pub fn is_missing(path: str) -> bool needs { std.sys.Fs } {
+    let at = ""
+    for x in path.split("/") {
+        if x.is_empty() { continue }
+        at = "$at/$x"
+        let st = std.sys.Fs.lstat(at) catch { std.sys.IoError { kind, .. } => return match kind {
+            .NotFound => true,
+            _ => false,
+        } }
+        if st.kind == std.sys.FileKind.Symlink { return false }
+    }
+    false
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+    st.kind == std.sys.FileKind.File
+}
+
+fn default_roots() -> Vec<str> { ["www", "dev", "Projects", "GitHub", "Code", "Workspace", "Repos", "Development", "Developer", ".codex/worktrees", ".claude/worktrees", ".t3/worktrees"] }
+
+fn is_synced(name: str) -> bool {
+    let n = hemorrhage.pick.lower(name)
+    let exact: Vec<str> = ["dropbox", "my drive", "box", "box sync", "mega", "megasync", "nutstore", "nutstore files", "nextcloud", "pclouddrive", "坚果云", "我的坚果云"]
+    exact.contains(n) || n.starts_with("dropbox (") || n.starts_with("onedrive") || n.starts_with("google drive")
+}
+
+fn entries(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { std.sys.Fs.list(path) catch { std.sys.IoError { .. } => [] } }
+
+fn holds_project(path: str, deep: u64) -> bool needs { std.sys.Process } {
+    let words: Vec<str> = ["/usr/bin/find", path.clone(), "-maxdepth", "$deep", "(", "-name", ".git"]
+    for m in hemorrhage.rules.own_marks() { for w in ["-o", "-name", m.clone()] { words.push(w.clone()) } }
+    for w in [")", "-print", "-quit"] { words.push(w.clone()) }
+    let got = hemorrhage.tool.run(words, "/", 2)
+    got.code == 0 && !got.out.trim().is_empty()
+}
+
+fn is_real_folder(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+    st.kind == std.sys.FileKind.Dir
+}
+
+fn discover(home: str, deep: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<str> = []
+    let here = entries(home)
+    for r in default_roots() {
+        let p = "$home/$r"
+        if !is_real_folder(p) { continue }
+        for e in here { if hemorrhage.pick.lower(e.name) == hemorrhage.pick.lower(r) { p = "$home/${e.name}" } }
+        if is_real_folder(p) { out.push(real(p)) }
+    }
+    let never: Vec<str> = ["Library", "Applications", "Movies", "Music", "Pictures", "Public"]
+    for e in here {
+        if e.kind != std.sys.FileKind.Dir || e.name.starts_with(".") || never.contains(e.name) || hemorrhage.rules.is_artifact(e.name) || is_synced(e.name) { continue }
+        let r = real("$home/${e.name}")
+        if r.starts_with("$home/Library/") || out.contains(r) { continue }
+        if holds_project(r, deep) { out.push(r) }
+    }
+    let some = distinct(out)
+    some.sort()
+    some
+}
+
+fn distinct(all: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let seen: Vec<str> = []
+    for p in all {
+        let id = try {
+            let st = std.sys.Fs.stat(p)?
+            "${st.dev} ${st.inode}"
+        } catch { std.sys.IoError { .. } => p.clone() }
+        if seen.contains(id) { continue }
+        seen.push(move id)
+        out.push(p.clone())
+    }
+    out
+}
+
+pub fn write(home: str, name: str, text: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(folder(home))?
+        std.sys.Fs.write_atomic("${folder(home)}/$name", std.bytes.of_str(text))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn purge_roots(home: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } {
+    let path = find(home, "purge_paths")
+    let out: Vec<str> = []
+    if is_unsure("${folder(home)}/purge_paths") || is_unsure("$home/.config/mole/purge_paths") { return .None }
+    if path.is_empty() {
+        let got = discover(home, 2)
+        if got.len() > 0 {
+            let text = "# folders searched by hemorrhage purge, one per line\n"
+            for r in got { text.push("${hemorrhage.view.short(home, r)}\n") }
+            let _ = write(home, "purge_paths", text)
+            return .Some(got)
+        }
+        for r in default_roots() { out.push("$home/$r") }
+        return .Some(out)
+    }
+    let all = match lines(path) {
+        .Some(l) => l,
+        .None => return .None,
+    }
+    for l in all {
+        let r = real(full(home, l))
+        if !out.contains(r) { out.push(r) }
+    }
+    if out.len() == 0 { for r in default_roots() { out.push("$home/$r") } }
+    .Some(distinct(out))
+}
+
+fn chosen(home: str, path: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    if is_unsure(path) { return .None }
+    if is_absent(path) { return .Some([]) }
+    let all = match lines(path) {
+        .Some(l) => l,
+        .None => return .None,
+    }
+    let out: Vec<str> = []
+    for l in all { out.push(real(full(home, l))) }
+    .Some(out)
+}
+
+pub fn clean_roots(home: str, mut limits: Vec<Vec<str>>) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let theirs = match chosen(home, "$home/.config/mole/purge_paths") {
+        .Some(l) => l,
+        .None => return [],
+    }
+    let ours = match chosen(home, "${folder(home)}/purge_paths") {
+        .Some(l) => l,
+        .None => return [],
+    }
+    let all: Vec<str> = if theirs.len() == 0 { discover(home, 5) } else { distinct(theirs) }
+    if ours.len() > 0 { limits.push(ours) }
+    all
+}
+
+pub fn is_inside(limits: Vec<Vec<str>>, path: str) -> bool {
+    for l in limits {
+        let any = false
+        for x in l { if hemorrhage.procs.within(x, path) { any = true } }
+        if !any { return false }
+    }
+    true
+}

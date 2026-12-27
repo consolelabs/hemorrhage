@@ -1,0 +1,185 @@
+namespace hemorrhage.wipe
+
+pub struct Names { text: Vec<u8>, at: Vec<u64>, dir: Vec<bool> }
+
+@derive(Copy)
+pub struct Count { gone: u64, left: u64 }
+
+pub struct Task { item: u64, name: Vec<u8>, dir: bool, base: str = "", pick: u64 = 0 }
+
+pub struct Part { counts: Vec<(u64, Count)>, later: Vec<(u64, u64)> }
+
+pub const DEEPEST: u64 = 180
+
+fn list(fd: i32, mut buf: Vec<u8>, mut ok: bool) -> Names needs { hemorrhage.mac.Sys } {
+    let n = Names { text: [], at: [], dir: [] }
+    let read = hemorrhage.mac.each_name(fd, mut buf) { kind, raw =>
+        n.at.push(n.text.len())
+        for b in raw { n.text.push(b) }
+        n.dir.push(kind == hemorrhage.mac.DIR)
+    }
+    ok = read
+    n
+}
+
+fn name_at(n: Names, i: u64) -> Vec<u8> {
+    let end = if i + 1 < n.at.len() { n.at[i + 1] } else { n.text.len() }
+    n.text.slice(n.at[i], end)
+}
+
+fn remove_one(parent: i32, name: Vec<u8>, dir: bool, dev: u32, depth: u64, mut buf: Vec<u8>, mut c: Count, live: hemorrhage.scan.Live) needs { hemorrhage.mac.Sys } {
+    if live.stop.load(.Relaxed) != 0 {
+        c.left += 1
+        return
+    }
+    if !dir {
+        if hemorrhage.mac.Sys.unlinkat(parent, name, 0) == 0 { c.gone += 1 } else { c.left += 1 }
+        let _ = live.files.fetch_add(1, .Relaxed)
+        return
+    }
+    if depth > DEEPEST {
+        c.left += 1
+        return
+    }
+    let fd = hemorrhage.mac.Sys.openat(parent, name, hemorrhage.mac.OPEN_DIR)
+    if fd < 0 {
+        c.left += 1
+        return
+    }
+    let same = if hemorrhage.mac.ident_of(fd) is .Some(id) { id.dev == dev } else { false }
+    if same {
+        let ok = true
+        let names = list(fd, mut buf, mut ok)
+        for i in 0..names.at.len() {
+            remove_one(fd, name_at(names, i), names.dir[i], dev, depth + 1, mut buf, mut c, live)
+        }
+    }
+    let _ = hemorrhage.mac.Sys.close(fd)
+    if !same || hemorrhage.mac.Sys.unlinkat(parent, name, hemorrhage.mac.REMOVE_DIR) != 0 { c.left += 1 }
+}
+
+pub fn destroy(path: str) -> bool needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    let (dir, name) = hemorrhage.rules.split_last(path)
+    if dir.is_empty() || name.is_empty() || name == "." || name == ".." { return false }
+    let folder = hemorrhage.mac.ident_at(path)
+    let up = hemorrhage.mac.open_dir(dir)
+    if up < 0 { return false }
+    let buf: Vec<u8> = std.Vec.filled(hemorrhage.mac.BUFFER, 0u8)
+    let c = Count { gone: 0, left: 0 }
+    let live = hemorrhage.scan.Live.new()
+    let dev = if folder is .Some(id) { id.dev } else { 0 }
+    remove_one(up, std.bytes.of_str(hemorrhage.mac.c_path(name)), folder.is_some(), dev, 0, mut buf, mut c, live)
+    let _ = hemorrhage.mac.Sys.close(up)
+    c.left == 0 && !hemorrhage.config.exists(path)
+}
+
+pub fn open_checked(home: str, it: hemorrhage.scan.Item) -> i32 needs { hemorrhage.mac.Sys } {
+    if !hemorrhage.rules.allows(home, it.kind, it.path) { return -1 }
+    let fd = hemorrhage.mac.open_dir(it.path)
+    if fd < 0 { return -1 }
+    if hemorrhage.mac.ident_of(fd) is .Some(id) {
+        if id.dev == it.id.dev && id.ino == it.id.ino { return fd }
+    }
+    let _ = hemorrhage.mac.Sys.close(fd)
+    -1
+}
+
+pub fn run(home: str, items: Vec<hemorrhage.scan.Item>, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>, live: hemorrhage.scan.Live, total: u64, until: u64, mut later: Vec<(u64, u64)>) -> Vec<Count> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Process, std.tasks.Tasks } {
+    let names_kept = hemorrhage.shield.names()
+    let counts: Vec<Count> = []
+    let tasks: Vec<Task> = []
+    let buf: Vec<u8> = std.Vec.filled(hemorrhage.mac.BUFFER, 0u8)
+    for i in 0..items.len() {
+        counts.push(Count { gone: 0, left: 0 })
+        if items[i].run.len() > 0 {
+            if items[i].why.is_empty() { tasks.push(Task { item: i, name: [], dir: false }) } else { counts[i].left += 1 }
+            continue
+        }
+        if items[i].kind == hemorrhage.rules.Kind.Cache && items[i].picks.len() == 0 {
+            counts[i].left += 1
+            continue
+        }
+        let fd = if items[i].why.is_empty() { open_checked(home, items[i]) } else { -1 }
+        if fd < 0 {
+            counts[i].left += 1
+            continue
+        }
+        if items[i].picks.len() == 0 {
+            let ok = true
+            let names = list(fd, mut buf, mut ok)
+            for n in 0..names.at.len() { tasks.push(Task { item: i, name: name_at(names, n), dir: names.dir[n] }) }
+        }
+        for n in 0..items[i].picks.len() {
+            let p = items[i].picks[n].clone()
+            let dir = p.ends_with("/")
+            let full = "${items[i].path}/${if dir { p[0..p.len() - 1].clone() } else { p.clone() }}"
+            let (base, name) = hemorrhage.rules.split_last(full)
+            let trash = base == "$home/.Trash"
+            if name.is_empty() || name == "." || name == ".." || (items[i].kind == hemorrhage.rules.Kind.Cache && !trash && names_kept.protects(home, full)) {
+                counts[i].left += 1
+                continue
+            }
+            tasks.push(Task { item: i, name: std.bytes.of_str(hemorrhage.mac.c_path(name)), dir, base, pick: n })
+        }
+        let _ = hemorrhage.mac.Sys.close(fd)
+    }
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    live.over.store(0, .Release)
+    let extra: u64 = if show.is_some() { 1 } else { 0 }
+    let finished: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    if tasks.len() == 0 { live.over.store(1, .Release) }
+    let parts = std.tasks.for_n_bounded(threads + extra, threads + extra) { i =>
+        let mine = Part { counts: [], later: [] }
+        if i == threads {
+            if show is .Some(look) { hemorrhage.screen.watch_wipe(look, home, items, total, live, stage, false) }
+            return mine
+        }
+        let own: Vec<u8> = std.Vec.filled(hemorrhage.mac.BUFFER, 0u8)
+        loop {
+            let at = next.fetch_add(1, .Relaxed)
+            if at >= tasks.len() { break }
+            let item = tasks[at].item
+            live.dirs.store(item, .Relaxed)
+            let c = Count { gone: 0, left: 0 }
+            if items[item].run.len() > 0 {
+                if live.stop.load(.Relaxed) != 0 || hemorrhage.tool.run(items[item].run, "/", 120).code != 0 { c.left += 1 }
+                mine.counts.push((item, c))
+                if finished.fetch_add(1, .AcqRel) + 1 == tasks.len() { live.over.store(1, .Release) }
+                continue
+            }
+            if !tasks[at].base.is_empty() && live.stop.load(.Relaxed) == 0 && std.perf.now_ns() > until {
+                mine.later.push((item, tasks[at].pick))
+                if finished.fetch_add(1, .AcqRel) + 1 == tasks.len() { live.over.store(1, .Release) }
+                continue
+            }
+            let fd = open_checked(home, items[item])
+            if fd >= 0 && !tasks[at].base.is_empty() && tasks[at].base != items[item].path {
+                let _ = hemorrhage.mac.Sys.close(fd)
+                fd = hemorrhage.mac.open_dir(tasks[at].base)
+            }
+            if fd < 0 {
+                c.left += 1
+            } else {
+                remove_one(fd, tasks[at].name, tasks[at].dir, items[item].id.dev, 0, mut own, mut c, live)
+                let _ = hemorrhage.mac.Sys.close(fd)
+            }
+            mine.counts.push((item, c))
+            if finished.fetch_add(1, .AcqRel) + 1 == tasks.len() { live.over.store(1, .Release) }
+        }
+        mine
+    }
+    for p in parts {
+        for m in p.counts {
+            counts[m.0].gone += m.1.gone
+            counts[m.0].left += m.1.left
+        }
+        for x in p.later { later.push(x) }
+    }
+    for i in 0..items.len() {
+        if counts[i].left == 0 && items[i].picks.len() == 0 && items[i].run.len() == 0 {
+            let path = hemorrhage.mac.c_path(items[i].path)
+            if hemorrhage.mac.Sys.unlinkat(hemorrhage.mac.HERE, std.bytes.of_str(path), hemorrhage.mac.REMOVE_DIR) != 0 { counts[i].left += 1 }
+        }
+    }
+    counts
+}

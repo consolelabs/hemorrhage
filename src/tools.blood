@@ -1,0 +1,278 @@
+namespace hemorrhage.tools
+
+pub struct Tool { label: str, ask: Vec<str>, run: Vec<str>, apps: str, whole: bool, root: str, shared: bool }
+
+pub fn is_real_home(home: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let got = hemorrhage.tool.run(["/usr/bin/id", "-P"], "", 5)
+    let f = got.out.split("\n")[0].split(":")
+    if got.code != 0 || f.len() < 9 { return false }
+    let real = std.sys.Fs.resolve(f[8]) catch { std.sys.IoError { .. } => "" }
+    real == home
+}
+
+pub fn which(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    for d in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if d.starts_with("/") && hemorrhage.config.exists("$d/$name") { return "$d/$name" }
+    }
+    ""
+}
+
+fn is_safe_root(home: str, names: hemorrhage.shield.Names, list: Vec<str>, root: str) -> bool {
+    if !root.starts_with("$home/") || root.contains("/../") || root.contains("//") || hemorrhage.guard.listed(list, root) { return false }
+    let own: Vec<str> = [".cache", ".config", ".local", ".local/share", ".local/state", ".local/bin", ".claude", ".codex", "go", "Desktop", "Documents", "Downloads", "Library", "Library/Caches", "Applications", "Pictures", "Movies", "Music", "Public"]
+    for o in own { if root == "$home/$o" { return false } }
+    hemorrhage.rules.split_last(root).0 != "$home/Library" && !names.protects(home, root)
+}
+
+fn age_of(path: str, now: i64) -> i64 needs { std.sys.Fs } { now - hemorrhage.clean.changed_at(path) }
+
+fn brew_is_due(home: str, now: i64) -> bool needs { std.sys.Fs } {
+    for p in ["$home/Library/Application Support/hemorrhage/brew_last_cleanup", "$home/.cache/mole/brew_last_cleanup"] {
+        let text = std.sys.Fs.read_text(p) catch {
+            std.sys.IoError { .. } => continue,
+            std.Malformed { .. } => continue,
+        }
+        let at = (std.text.parse_u64(text.trim()) ?? 0).to_i64()
+        if at <= now && now - at < 604800 { return false }
+    }
+    true
+}
+
+fn docker_name(docker: str) -> Option<str> needs { std.sys.Process } {
+    let host = hemorrhage.tool.run([docker.clone(), "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], "", 3)
+    let at = host.out.trim()
+    if host.code != 0 || !at.starts_with("unix:///") || at.contains("\n") || at.contains("\r") { return .None }
+    let got = hemorrhage.tool.run([docker.clone(), "context", "show"], "", 3)
+    let name = got.out.trim()
+    if got.code != 0 || name.is_empty() || name.starts_with(".") || name.starts_with("_") || name.starts_with("-") { return .Some("") }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-') { return .Some("") }
+    }
+    .Some(name)
+}
+
+pub fn simctl_is_ready() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let dir = std.sys.Env.var("DEVELOPER_DIR") ?? ""
+    if dir.is_empty() { dir = hemorrhage.tool.run(["/usr/bin/xcode-select", "-p"], "/", 5).out.trim() }
+    if !dir.starts_with("/") || dir.starts_with("/Library/Developer/CommandLineTools") || !hemorrhage.config.exists("$dir/usr/bin/simctl") { return false }
+    let build = "$dir/usr/bin/xcodebuild"
+    !hemorrhage.config.exists(build) || hemorrhage.tool.run(["/usr/bin/env", "DEVELOPER_DIR=$dir", build.clone(), "-checkFirstLaunchStatus"], "/", 20).code == 0
+}
+
+pub fn still_ready(it: hemorrhage.scan.Item) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if it.what == "Unavailable simulators" { return simctl_is_ready() }
+    if !it.what.starts_with("Docker") { return true }
+    for i in 0..it.run.len() {
+        if !it.run[i].ends_with("/docker") { continue }
+        return match docker_name(it.run[i]) {
+            .Some(name) => i == 0 || (!name.is_empty() && it.run[i - 1] == "BUILDX_BUILDER=$name"),
+            .None => false,
+        }
+    }
+    false
+}
+
+pub fn brew_says(brew: str, what: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let got = hemorrhage.tool.run(["/usr/bin/env", "HOMEBREW_NO_ENV_HINTS=1", "HOMEBREW_NO_AUTO_UPDATE=1", brew.clone(), what.clone()], "/", 10)
+    let path = got.out.trim()
+    if got.code != 0 || !path.starts_with("/") || path.contains("\n") { return "" }
+    std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => "" }
+}
+
+pub fn reach(home: str, it: hemorrhage.scan.Item) -> Vec<str> {
+    if it.what == "Homebrew cleanup" { return ["$home/Library/Caches/Homebrew", "$home/Library/Logs/Homebrew"] }
+    if it.picks.len() == 0 { return if it.path.is_empty() { [] } else { [it.path.clone()] } }
+    let out: Vec<str> = []
+    for k in it.picks { out.push("${it.path}/${if k.ends_with("/") { k[0..k.len() - 1].clone() } else { k.clone() }}") }
+    out
+}
+
+pub fn settled_by(home: str, it: hemorrhage.scan.Item) -> Vec<str> {
+    let all: Vec<str> = []
+    for r in reach(home, it) { all.push(r.clone()) }
+    if it.what == "Docker build cache" || it.what == "Docker dangling images" { all.push("$home/Library/Containers/com.docker.docker/Data") }
+    if it.what == "Nix store garbage" { all.push("/nix/store") }
+    if it.what == "conda caches" { for d in [".conda", "anaconda3", "miniconda3", "miniforge3", "mambaforge"] { all.push("$home/$d/pkgs") } }
+    all
+}
+
+pub fn overlaps(home: str, it: hemorrhage.scan.Item, off: Vec<hemorrhage.scan.Item>) -> bool {
+    for r in reach(home, it) { for o in off { for x in reach(home, o) { if hemorrhage.procs.within(r, x) || hemorrhage.procs.within(x, r) { return true } } } }
+    false
+}
+
+fn cellar_target(prefix: str, link: str) -> str needs { std.sys.Fs } {
+    let to = std.sys.Fs.read_link(link) catch { std.sys.IoError { .. } => return "" }
+    let full = if to.starts_with("../Cellar/") { "$prefix/${to[3..to.len()]}" } else { to.clone() }
+    if !full.starts_with("$prefix/Cellar/") || full.contains("/../") || full.ends_with("/..") { return "" }
+    let real = std.sys.Fs.resolve(full) catch { std.sys.IoError { .. } => return "" }
+    if real.starts_with("$prefix/Cellar/") && hemorrhage.config.exists(real) { to } else { "" }
+}
+
+pub fn brew_links(it: hemorrhage.scan.Item) -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<(str, str)> = []
+    if it.what != "Homebrew cleanup" { return out }
+    for w in it.run {
+        if !w.ends_with("/bin/brew") { continue }
+        let prefix = brew_says(w, "--prefix")
+        if prefix.is_empty() || brew_says(w, "--cellar") != "$prefix/Cellar" { return out }
+        for d in ["bin", "sbin"] {
+            let all = std.sys.Fs.list("$prefix/$d") catch { std.sys.IoError { .. } => continue }
+            for e in all {
+                if e.kind != std.sys.FileKind.Symlink { continue }
+                let to = cellar_target(prefix, "$prefix/$d/${e.name}")
+                if !to.is_empty() { out.push(("$prefix/$d/${e.name}", to)) }
+            }
+        }
+    }
+    out
+}
+
+pub fn put_back(links: Vec<(str, str)>) needs { std.sys.Fs } {
+    for l in links {
+        if hemorrhage.config.exists(l.0) { continue }
+        let dir = hemorrhage.rules.split_last(l.0).0
+        let full = if l.1.starts_with("../") { "${hemorrhage.rules.split_last(dir).0}/${l.1[3..l.1.len()]}" } else { l.1.clone() }
+        let real = std.sys.Fs.resolve(full) catch { std.sys.IoError { .. } => continue }
+        if !hemorrhage.config.exists(real) { continue }
+        std.sys.Fs.symlink(l.1, l.0) catch { std.sys.IoError { .. } => () }
+    }
+}
+
+fn docker_tools(docker: str, home: str, list: Vec<str>) -> Vec<Tool> needs { std.sys.Process } {
+    if hemorrhage.guard.listed(list, "$home/Library/Containers/com.docker.docker/Data") { return [] }
+    let name = match docker_name(docker) {
+        .Some(x) => x.clone(),
+        .None => return [],
+    }
+    if hemorrhage.tool.run([docker.clone(), "info", "--format", "{{.ServerVersion}}"], "", 3).code != 0 { return [] }
+    let out: Vec<Tool> = []
+    if !name.is_empty() { out.push(Tool { label: "Docker build cache", ask: [], run: ["/usr/bin/env", "BUILDX_BUILDER=$name", docker.clone(), "builder", "prune", "-f", "--filter", "until=168h"], apps: "", whole: false, root: "", shared: true }) }
+    let loose = hemorrhage.tool.run([docker.clone(), "images", "-q", "-f", "dangling=true"], "", 5)
+    if loose.code == 0 && !loose.out.trim().is_empty() { out.push(Tool { label: "Docker dangling images", ask: [], run: [docker.clone(), "image", "prune", "-f"], apps: "", whole: false, root: "", shared: true }) }
+    out
+}
+
+fn shared_tools(home: str, list: Vec<str>, now: i64, brew: str, docker: str, nix: str, sims: bool) -> Vec<Tool> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<Tool> = []
+    if !brew.is_empty() && !hemorrhage.guard.listed(list, "$home/Library/Caches/Homebrew") && brew_is_due(home, now) {
+        out.push(Tool { label: "Homebrew cleanup", ask: [], run: ["/usr/bin/env", "HOMEBREW_NO_ENV_HINTS=1", "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_AUTOREMOVE=1", "HOMEBREW_NO_COLOR=1", "NONINTERACTIVE=1", brew.clone(), "cleanup", "--prune=30"], apps: "", whole: false, root: "", shared: true })
+    }
+    if !docker.is_empty() { for t in docker_tools(docker, home, list) { out.push(t.clone()) } }
+    if !nix.is_empty() && !hemorrhage.guard.listed(list, "/nix/store") { out.push(Tool { label: "Nix store garbage", ask: [], run: [nix.clone(), "--gc"], apps: "", whole: false, root: "", shared: true }) }
+    let devices = "$home/Library/Developer/CoreSimulator/Devices"
+    if sims {
+        let got = hemorrhage.tool.run(["/usr/bin/xcrun", "simctl", "list", "devices", "unavailable"], "", 5)
+        if got.code == 0 && got.out.contains("(unavailable") { out.push(Tool { label: "Unavailable simulators", ask: [], run: ["/usr/bin/xcrun", "simctl", "delete", "unavailable"], apps: "", whole: false, root: devices, shared: true }) }
+    }
+    out
+}
+
+pub fn find(home: str, p: hemorrhage.clean.Plan) -> Vec<hemorrhage.scan.Item> needs { hemorrhage.mac.Sys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let all: Vec<Tool> = []
+    let pnpm = which("pnpm")
+    if !pnpm.is_empty() {
+        let real = std.sys.Fs.resolve(pnpm) catch { std.sys.IoError { .. } => pnpm.clone() }
+        if real.contains("/corepack/") && !hemorrhage.config.is_folder("${std.sys.Env.var("COREPACK_HOME") ?? "$home/.cache/node/corepack"}/v1/pnpm") { pnpm = "" }
+    }
+    if !pnpm.is_empty() { all.push(Tool { label: "pnpm cache", ask: ["/usr/bin/env", "COREPACK_ENABLE_NETWORK=0", "COREPACK_ENABLE_DOWNLOAD_PROMPT=0", pnpm.clone(), "store", "path"], run: ["/usr/bin/env", "COREPACK_ENABLE_NETWORK=0", "COREPACK_ENABLE_DOWNLOAD_PROMPT=0", pnpm, "store", "prune"], apps: "#pnpm,#pnpx", whole: false, root: "", shared: false }) }
+    let uv = which("uv")
+    if !uv.is_empty() { all.push(Tool { label: "uv cache", ask: [uv.clone(), "cache", "dir"], run: ["/usr/bin/env", "UV_LOCK_TIMEOUT=3", uv, "cache", "prune"], apps: "", whole: false, root: "", shared: false }) }
+    let go = which("go")
+    if !go.is_empty() {
+        all.push(Tool { label: "Go module cache", ask: ["/usr/bin/env", "GOTOOLCHAIN=local", go.clone(), "env", "GOMODCACHE"], run: ["/usr/bin/env", "GOFLAGS=-modcacherw", "GOTOOLCHAIN=local", "GOMODCACHE=@", go.clone(), "clean", "-modcache"], apps: "go,gopls", whole: true, root: "", shared: false })
+        all.push(Tool { label: "Go build cache", ask: ["/usr/bin/env", "GOTOOLCHAIN=local", go.clone(), "env", "GOCACHE"], run: ["/usr/bin/env", "GOFLAGS=-modcacherw", "GOTOOLCHAIN=local", "GOCACHE=@", go, "clean", "-cache"], apps: "", whole: true, root: "", shared: false })
+    }
+    let conda = which("conda")
+    if !conda.is_empty() { all.push(Tool { label: "conda caches", ask: [conda.clone(), "info", "--json"], run: [conda, "clean", "--yes", "--index-cache", "--tarballs", "--logfiles"], apps: "", whole: false, root: "", shared: false }) }
+    let mise = which("mise")
+    if !mise.is_empty() { all.push(Tool { label: "mise cache", ask: [mise.clone(), "cache", "path"], run: [mise, "cache", "clear"], apps: "mise", whole: true, root: "", shared: false }) }
+    let tart = which("tart")
+    if !tart.is_empty() && hemorrhage.config.is_folder("$home/.tart/cache") { all.push(Tool { label: "Tart caches", ask: [], run: [tart, "prune", "--entries", "caches", "--older-than", "30"], apps: "tart", whole: false, root: "$home/.tart/cache", shared: false }) }
+    let real = is_real_home(home)
+    let brew = if p.halted { "" } else { which("brew") }
+    let docker = which("docker")
+    let nix = which("nix-store")
+    let sims = real && hemorrhage.config.is_folder("$home/Library/Developer/CoreSimulator/Devices") && simctl_is_ready()
+    let parts = std.tasks.for_n_bounded(all.len() + 1, 8) { i =>
+        let got: (str, Vec<Tool>) = ("", [])
+        if i == all.len() {
+            if real { got.1 = shared_tools(home, p.list, p.now, brew, docker, nix, sims) }
+        } else if all[i].ask.len() > 0 {
+            let said = hemorrhage.tool.run(all[i].ask, "/", 5)
+            if said.code == 0 { got.0 = said.out.trim() }
+        }
+        got
+    }
+    let out: Vec<hemorrhage.scan.Item> = []
+    for i in 0..all.len() {
+        let t = all[i]
+        let root = if t.root.is_empty() { parts[i].0.clone() } else { t.root.clone() }
+        if t.label == "conda caches" { root = conda_root(home, p.names, p.list, root) }
+        if t.label == "Go build cache" && p.taken.contains(root) { continue }
+        if t.label.starts_with("Go ") && !is_mine(root) { continue }
+        if t.label == "Go module cache" && is_link(root) { continue }
+        let full = std.sys.Fs.resolve(root) catch { std.sys.IoError { .. } => continue }
+        if hemorrhage.guard.listed(p.list, root) || !is_safe_root(home, p.names, p.list, full) || hemorrhage.clean.runs(p.procs, p.lines, t.apps) { continue }
+        if hemorrhage.scan.place(.Cache, t.label, full) is .Some(found) {
+            let it = found.clone()
+            for w in t.run { it.run.push(if w.ends_with("=@") { "${w[0..w.len() - 1]}$full" } else { w.clone() }) }
+            it.apps = t.apps.clone()
+            if !t.whole { it.flags = hemorrhage.scan.PART }
+            out.push(move it)
+        }
+    }
+    for t in parts[all.len()].1 {
+        let it = hemorrhage.scan.blank()
+        it.kind = .Cache
+        it.what = t.label.clone()
+        it.apps = t.apps.clone()
+        it.run = t.run.clone()
+        it.flags = hemorrhage.scan.PART
+        if !t.root.is_empty() { if hemorrhage.scan.place(.Cache, t.label, t.root) is .Some(found) { it.path = found.path.clone() } }
+        out.push(move it)
+    }
+    out
+}
+
+fn is_mine(path: str) -> bool needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
+    match hemorrhage.admin.facts(real) {
+        .Some(f) => f.owner == hemorrhage.mac.Sys.geteuid(),
+        .None => false,
+    }
+}
+
+fn is_link(path: str) -> bool needs { std.sys.Fs } {
+    let bare = path.clone()
+    while bare.len() > 1 && bare.ends_with("/") { bare = bare[0..bare.len() - 1].clone() }
+    let st = std.sys.Fs.lstat(bare) catch { std.sys.IoError { .. } => return true }
+    st.kind == std.sys.FileKind.Symlink
+}
+
+fn conda_root(home: str, names: hemorrhage.shield.Names, list: Vec<str>, text: str) -> str needs { std.sys.Fs } {
+    for d in [".conda", "anaconda3", "miniconda3", "miniforge3", "mambaforge"] { if hemorrhage.guard.listed(list, "$home/$d/pkgs") { return "" } }
+    let null: std.json.Value = .Null
+    let v = std.json.Value.parse_bytes(std.bytes.of_str(text)) catch { std.json.Bad { .. } => return "" }
+    let dirs = v.get("pkgs_dirs") ?? null.clone()
+    if !dirs.is_array() || dirs.len() == 0 { return "" }
+    for i in 0..dirs.len() {
+        let d = (dirs.at(i) ?? null.clone()).as_str() ?? ""
+        let real = std.sys.Fs.resolve(d) catch { std.sys.IoError { .. } => d.clone() }
+        if !is_safe_root(home, names, list, d) || !is_safe_root(home, names, list, real) { return "" }
+    }
+    for i in 0..dirs.len() {
+        let d = (dirs.at(i) ?? null.clone()).as_str() ?? ""
+        if d.starts_with("$home/") { return d }
+    }
+    ""
+}
+
+pub fn done(home: str, what: str, now: i64) needs { std.sys.Fs } {
+    if what != "Homebrew cleanup" { return }
+    try {
+        std.sys.Fs.make_dir_all("$home/Library/Application Support/hemorrhage")?
+        std.sys.Fs.write_atomic("$home/Library/Application Support/hemorrhage/brew_last_cleanup", std.bytes.of_str("$now\n"))?
+    } catch { std.sys.IoError { .. } => () }
+}

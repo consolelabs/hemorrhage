@@ -1,0 +1,473 @@
+namespace hemorrhage.scan
+
+pub struct Item {
+    kind: hemorrhage.rules.Kind
+    what: str
+    path: str
+    id: hemorrhage.mac.Ident
+    bytes: u64 = 0
+    kept: u64 = 0
+    files: u64 = 0
+    newest: i64 = 0
+    later: i64 = 0
+    flags: u64 = 0
+    picks: Vec<str> = []
+    group: str = ""
+    why: str = ""
+    run: Vec<str> = []
+    whole: u64 = 0
+    root: u64 = 0
+    apps: str = ""
+}
+
+pub fn Item.shown(it: Item) -> str {
+    if it.path.is_empty() { return it.command() }
+    if it.picks.len() == 1 { return "${it.path}/${if it.picks[0].ends_with("/") { it.picks[0][0..it.picks[0].len() - 1].clone() } else { it.picks[0].clone() }}" }
+    it.path.clone()
+}
+
+pub fn Item.command(it: Item) -> str {
+    let out = ""
+    for w in it.run {
+        if w == "/usr/bin/env" || (w.contains("=") && out.is_empty()) { continue }
+        let word = if out.is_empty() { hemorrhage.rules.split_last(w).1 } else { w.clone() }
+        out.push(if out.is_empty() { word } else { " $word" })
+    }
+    out
+}
+
+pub const HAS_GIT: u64 = 1
+pub const HAS_KEYS: u64 = 2
+pub const HAS_SOURCE: u64 = 4
+pub const UNREAD: u64 = 8
+pub const PART: u64 = 16
+
+pub const DEEPEST: u64 = 6
+pub const WIDEST: u64 = 9
+
+pub struct Live { files: std.sync.Atomic<u64>, dirs: std.sync.Atomic<u64>, bytes: std.sync.Atomic<u64>, over: std.sync.Atomic<u32>, stop: std.sync.Atomic<u32> }
+
+pub fn Live.new() -> Live {
+    Live { files: std.sync.Atomic.new(0u64), dirs: std.sync.Atomic.new(0u64), bytes: std.sync.Atomic.new(0u64), over: std.sync.Atomic.new(0u32), stop: std.sync.Atomic.new(0u32) }
+}
+
+pub fn Item.last(it: Item) -> i64 { if it.picks.len() > 0 && it.newest > 0 { it.newest } else { std.num.max(it.newest, it.id.changed) } }
+
+pub struct Job { path: str, item: u64, depth: u64 = 0, open: bool = false, top: bool = false, side: bool = false, loose: Vec<str> = [], root: u64 = 0, mute: bool = false }
+
+@derive(Copy)
+pub struct Tied { item: u64, id: u64, dev: u32, link: bool, need: u32, size: u64 }
+
+pub struct Queue { jobs: Vec<Job>, busy: u64, items: Vec<Item>, here: str, known: std.Set<str>, wide: bool }
+
+@derive(Copy)
+pub struct Tally { bytes: u64, files: u64, newest: i64, later: i64, flags: u64 }
+
+pub struct Sum { items: Vec<Tally>, tied: Vec<Tied>, seen: u64, dirs: u64, errors: u64, weight: u64, lost: Vec<u64> }
+
+pub struct Report { items: Vec<Item>, files: u64, dirs: u64, errors: u64, took_ms: u64, stopped: bool, lost: u64 = 0 }
+
+pub struct Local { jobs: Vec<Job>, found: Vec<str>, tagged: bool, marked: bool, sum: Sum }
+
+pub const SEARCH: u64 = 0
+
+fn grow(mut sum: Sum, item: u64) {
+    while sum.items.len() <= item { sum.items.push(Tally { bytes: 0, files: 0, newest: 0, later: 0, flags: 0 }) }
+}
+
+fn flag(mut sum: Sum, item: u64, bits: u64) {
+    grow(mut sum, item)
+    sum.items[item].flags |= bits
+}
+
+fn is_name(raw: [u8], name: str) -> bool { raw.len() == name.len() + 1 && raw[0] == name.byte(0) && text_of(raw) == name }
+
+fn add_file(mut sum: Sum, job: Job, e: hemorrhage.mac.Entry, raw: [u8]) {
+    let item = job.item
+    grow(mut sum, item)
+    sum.items[item].files += 1
+    if e.kind == hemorrhage.mac.FILE && !is_name(raw, ".DS_Store") {
+        if e.changed > sum.items[item].newest { sum.items[item].newest = e.changed }
+        if !job.side && e.exact > sum.items[item].later { sum.items[item].later = e.exact }
+    }
+    sum.weight += e.alloc
+    if e.links > 1 || e.clones > 1 {
+        let link = e.links > 1
+        let need = if link { if e.clones > 1 { std.u32.MAX } else { e.links } } else { e.clones }
+        sum.tied.push(Tied { item, id: if link { e.ino } else { e.clone }, dev: e.dev, link, need, size: e.alloc })
+    } else {
+        sum.items[item].bytes += e.alloc
+    }
+}
+
+fn note(mut sum: Sum, job: Job, e: hemorrhage.mac.Entry, raw: [u8]) {
+    if raw[0] == '.' && is_name(raw, ".git") { flag(mut sum, job.item, HAS_GIT) }
+    if raw.len() >= 14 && raw[raw.len() - 2] == 'n' && raw[raw.len() - 14] == '-' && text_of(raw).ends_with("-keypair.json") { flag(mut sum, job.item, HAS_KEYS) }
+    if job.top && e.kind != hemorrhage.mac.DIR && hemorrhage.rules.is_source_mark(text_of(raw)) { flag(mut sum, job.item, HAS_SOURCE) }
+}
+
+fn on_same_disk(fd: i32, dev: u32) -> bool needs { hemorrhage.mac.Sys } {
+    if hemorrhage.mac.ident_of(fd) is .Some(id) { id.dev == dev } else { false }
+}
+
+fn text_of(raw: [u8]) -> str { std.text.from_utf8_slice(raw[0..raw.len() - 1]) ?? "" }
+
+fn search(fd: i32, job: Job, mut buf: Vec<u8>, mut l: Local) -> bool needs { hemorrhage.mac.Sys } {
+    hemorrhage.mac.each_name(fd, mut buf) { kind, raw =>
+        l.sum.seen += 1
+        if kind == hemorrhage.mac.DIR {
+            l.found.push(text_of(raw))
+        } else if raw[0] == 'C' && is_name(raw, "CACHEDIR.TAG") {
+            l.tagged = true
+        }
+        if job.depth == 0 && !l.marked && hemorrhage.rules.is_project_mark(text_of(raw)) { l.marked = true }
+    }
+}
+
+fn is_side(name: str) -> bool { name == ".cache" || name == ".vite" || name == ".vite-temp" || name == ".vitest-cache" }
+
+fn measure(fd: i32, job: Job, mut buf: Vec<u8>, mut l: Local) -> bool needs { hemorrhage.mac.Sys } {
+    let some = job.loose.len() > 0
+    hemorrhage.mac.each(fd, mut buf) { e, raw =>
+        l.sum.seen += 1
+        if e.broken {
+            l.sum.errors += 1
+            flag(mut l.sum, job.item, UNREAD)
+        } else if some {
+            if e.kind != hemorrhage.mac.DIR && job.loose.contains(text_of(raw)) { add_file(mut l.sum, job, e, raw) }
+        } else {
+            note(mut l.sum, job, e, raw)
+            if e.kind != hemorrhage.mac.DIR {
+                add_file(mut l.sum, job, e, raw)
+            } else if !e.mount {
+                let name = text_of(raw)
+                if name.is_empty() {
+                    l.sum.errors += 1
+                    flag(mut l.sum, job.item, UNREAD)
+                } else {
+                    l.jobs.push(Job { path: "${job.path}/$name", item: job.item, side: job.side || (job.top && is_side(name)) })
+                }
+            } else {
+                flag(mut l.sum, job.item, UNREAD)
+            }
+        }
+    }
+}
+
+fn visit(job: Job, devs: Vec<u32>, mut buf: Vec<u8>, mut l: Local) needs { hemorrhage.mac.Sys } {
+    let fd = hemorrhage.mac.open_dir(job.path)
+    let ok = fd >= 0
+    if ok {
+        l.sum.dirs += 1
+        if job.item == SEARCH {
+            if job.depth == 0 || on_same_disk(fd, devs[job.root]) { ok = search(fd, job, mut buf, mut l) }
+        } else {
+            ok = measure(fd, job, mut buf, mut l)
+        }
+        let _ = hemorrhage.mac.Sys.close(fd)
+    }
+    if !ok {
+        l.sum.errors += 1
+        if job.item != SEARCH { flag(mut l.sum, job.item, UNREAD) } else { l.sum.lost.push(job.root) }
+    }
+}
+
+fn real_folder(path: str) -> bool needs { hemorrhage.mac.Sys } { hemorrhage.mac.ident_at(path).is_some() }
+
+fn has_entries(path: str) -> bool needs { std.sys.Fs } {
+    if !hemorrhage.config.exists(path) { return false }
+    let all = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => return true }
+    all.len() > 0
+}
+
+fn outputs(path: str, depth: u64) -> Vec<str> needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    if !has_entries("$path/checkouts") && !has_entries("$path/repositories") { return [path.clone()] }
+    let out: Vec<str> = []
+    for n in hemorrhage.rules.swift_outputs() {
+        let p = "$path/$n"
+        if !real_folder(p) { continue }
+        if n == "index-build" && depth < 3 {
+            for x in outputs(p, depth + 1) { out.push(x.clone()) }
+        } else {
+            out.push(p)
+        }
+    }
+    out
+}
+
+fn lean_packages(path: str) -> Vec<str> needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    let out: Vec<str> = []
+    if !path.ends_with("/.lake/build") { return out }
+    let project = path[0..path.len() - 12].clone()
+    if !hemorrhage.config.is_file("$project/lakefile.lean") && !hemorrhage.config.is_file("$project/lakefile.toml") { return out }
+    if !hemorrhage.config.is_file("$project/lake-manifest.json") { return out }
+    let raw = std.sys.Fs.read_regular_bounded("$project/lake-manifest.json", 1048576) catch { std.sys.IoError { .. } => return out }
+    let v = std.json.Value.parse_bytes(raw) catch { std.json.Bad { .. } => return out }
+    let null: std.json.Value = .Null
+    let folder = v.get("packagesDir") ?? null.clone()
+    if (folder.as_str() ?? "") != ".lake/packages" { return out }
+    let all = v.get("packages") ?? null.clone()
+    if !all.is_array() { return out }
+    for i in 0..std.num.min(all.len(), 256) {
+        let one = all.at(i) ?? null.clone()
+        let name = (one.get("name") ?? null.clone()).as_str() ?? ""
+        if name.is_empty() || name == "." || name == ".." || name.contains("/") { continue }
+        let p = "$project/.lake/packages/$name/.lake/build"
+        if real_folder(p) { out.push(p) }
+    }
+    out
+}
+
+fn offer(path: str, swift: bool, root: u64, mut l: Local, queue: std.sync.Mutex<Queue>) needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    let all: Vec<str> = if swift { outputs(path, 0) } else { [path.clone()] }
+    for p in lean_packages(path) { all.push(p.clone()) }
+    for p in all {
+        if hemorrhage.mac.ident_at(p) is .Some(id) {
+            let (_, name) = hemorrhage.rules.split_last(p)
+            let item = Item { kind: .Project, what: move name, path: p.clone(), id, root }
+            let at = queue.with { mut q =>
+                if q.known.contains(item.path) {
+                    0
+                } else {
+                    let _ = q.known.insert(item.path.clone())
+                    q.items.push(move item)
+                    q.items.len() - 1
+                }
+            }
+            if at > 0 { l.jobs.push(Job { path: p.clone(), item: at, top: true }) }
+        }
+    }
+}
+
+pub fn is_skipped(name: str) -> bool {
+    let all: Vec<str> = ["Library", ".Trash", "node_modules", ".tmp", ".git", ".svn", ".hg", ".venv", "venv", ".pnpm-store", ".fvm", "DerivedData", "Pods", "miniconda3", "anaconda3", "miniforge3", "mambaforge", "site-packages", "target", "dist", ".build", ".gradle", "Index.noindex", "_cacache"]
+    all.contains(name) || name.starts_with(".build-")
+}
+
+fn offer_cache(base: str, what: str, pick: str, root: u64, mut l: Local, queue: std.sync.Mutex<Queue>) needs { hemorrhage.mac.Sys } {
+    if !hemorrhage.shield.is_plain("$base/$pick") { return }
+    if hemorrhage.mac.ident_at(base) is .Some(id) {
+        let item = Item { kind: .Cache, what: what.clone(), path: base.clone(), id, picks: [pick.clone()], group: hemorrhage.clean.PROJECT.clone(), root }
+        let jobs = queue.with { mut q =>
+            let at = q.items.len()
+            let own = jobs_of(item, at)
+            q.items.push(move item)
+            own
+        }
+        for j in move jobs { l.jobs.push(j) }
+    }
+}
+
+fn sort_wide(job: Job, mut l: Local, queue: std.sync.Mutex<Queue>) needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    let depth = job.depth + 1
+    if depth <= WIDEST {
+        for c in std.mem.take(mut l.found) {
+            let path = "${job.path}/$c"
+            if is_skipped(c) || hemorrhage.mac.is_remote(path) { continue }
+            if c == ".next" {
+                if !hemorrhage.config.is_folder("$path/cache") || hemorrhage.mac.is_remote("$path/cache") { continue }
+                for e in hemorrhage.clean.entries("$path/cache") {
+                    if e.name.starts_with(".") || e.kind == std.sys.FileKind.Symlink || hemorrhage.mac.is_remote("$path/cache/${e.name}") { continue }
+                    offer_cache("$path/cache", "Next.js build cache", if e.kind == std.sys.FileKind.Dir { "${e.name}/" } else { e.name.clone() }, job.root, mut l, queue)
+                }
+            } else if c == "__pycache__" {
+                let any = false
+                for e in hemorrhage.clean.entries(path) { if !e.name.starts_with(".") && (e.name.ends_with(".pyc") || e.name.ends_with(".pyo")) { any = true } }
+                if any { offer_cache(job.path, hemorrhage.clean.BYTECODE, "__pycache__/", job.root, mut l, queue) }
+            } else if c == ".dart_tool" {
+                offer_cache(job.path, FLUTTER, ".dart_tool/", job.root, mut l, queue)
+                if real_folder("${job.path}/build") && !hemorrhage.mac.is_remote("${job.path}/build") { offer_cache(job.path, FLUTTER, "build/", job.root, mut l, queue) }
+            } else if depth < WIDEST {
+                l.jobs.push(Job { path: move path, item: SEARCH, depth, root: job.root })
+            }
+        }
+    }
+    l.found.clear()
+    l.tagged = false
+    l.marked = false
+}
+
+pub const FLUTTER: str = "Flutter build cache"
+
+fn sort_out(job: Job, mut l: Local, queue: std.sync.Mutex<Queue>) needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    let open = if job.depth == 0 { l.marked } else { job.open }
+    let whole = job.mute
+    if !whole && l.tagged && job.depth > 0 {
+        let tag = hemorrhage.guard.tag_of(job.path)
+        whole = !tag.is_empty()
+        if whole && (job.depth > 1 || open) {
+            offer(job.path, tag.contains("Swift Package Manager"), job.root, mut l, queue)
+        }
+    }
+    let depth = job.depth + 1
+    if depth <= DEEPEST {
+        for c in l.found {
+            if hemorrhage.rules.is_never_entered(c) { continue }
+            let path = "${job.path}/$c"
+            if hemorrhage.mac.is_remote(path) { continue }
+            if hemorrhage.rules.is_artifact(c) {
+                if !whole && (depth > 1 || open) { offer(path, c == ".build", job.root, mut l, queue) }
+            } else {
+                l.jobs.push(Job { path: move path, item: SEARCH, depth, open, root: job.root, mute: whole })
+            }
+        }
+    }
+    l.found.clear()
+    l.tagged = false
+    l.marked = false
+}
+
+pub fn nothing() -> Report { Report { items: [], files: 0, dirs: 0, errors: 0, took_ms: 0, stopped: true } }
+
+fn empty() -> Sum { Sum { items: [], tied: [], seen: 0, dirs: 0, errors: 0, weight: 0, lost: [] } }
+
+fn work(devs: Vec<u32>, wide: bool, queue: std.sync.Mutex<Queue>, live: Live) -> Sum needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    let buf: Vec<u8> = std.Vec.filled(hemorrhage.mac.BUFFER, 0u8)
+    let l = Local { jobs: [], found: [], tagged: false, marked: false, sum: empty() }
+    let held = false
+    let told = (0u64, 0u64, 0u64)
+    loop {
+        if live.stop.load(.Relaxed) != 0 { break }
+        if l.jobs.len() == 0 {
+            let was = held
+            let (got, done) = queue.with { mut q =>
+                if was { q.busy -= 1 }
+                let batch: Vec<Job> = []
+                let want = std.num.clamp(q.jobs.len() / 16, 1, 64)
+                while batch.len() < want && q.jobs.len() > 0 {
+                    try { batch.push(q.jobs.pop()?) } catch { std.NotFound { .. } => {} }
+                }
+                if batch.len() > 0 {
+                    q.busy += 1
+                    q.here = batch[0].path.clone()
+                }
+                let done = batch.len() == 0 && q.busy == 0
+                (move batch, done)
+            }
+            held = got.len() > 0
+            if done { break }
+            if !held {
+                let _ = hemorrhage.mac.Sys.usleep(20)
+                continue
+            }
+            l.jobs = move got
+        }
+        let job = l.jobs.pop() ?? Job { path: "", item: 0 }
+        visit(job, devs, mut buf, mut l)
+        if job.item == SEARCH { if wide { sort_wide(job, mut l, queue) } else { sort_out(job, mut l, queue) } }
+        if l.sum.seen - told.0 > 512 || l.jobs.len() == 0 {
+            let _ = live.files.fetch_add(l.sum.seen - told.0, .Relaxed)
+            let _ = live.dirs.fetch_add(l.sum.dirs - told.1, .Relaxed)
+            let _ = live.bytes.fetch_add(l.sum.weight - told.2, .Relaxed)
+            told = (l.sum.seen, l.sum.dirs, l.sum.weight)
+        }
+        if l.jobs.len() > 32 {
+            let keep = l.jobs.len() / 2
+            let give: Vec<Job> = []
+            while l.jobs.len() > keep {
+                try { give.push(l.jobs.pop()?) } catch { std.NotFound { .. } => {} }
+            }
+            queue.with { mut q => q.jobs.append_move(move give) }
+        }
+    }
+    live.over.store(1, .Release)
+    std.mem.replace(mut l.sum, empty())
+}
+
+pub fn place(kind: hemorrhage.rules.Kind, what: str, path: str) -> Option<Item> needs { hemorrhage.mac.Sys } {
+    if hemorrhage.mac.ident_at(path) is .Some(id) { .Some(Item { kind, what: what.clone(), path: path.clone(), id }) } else { .None }
+}
+
+pub fn blank() -> Item { Item { kind: .Project, what: "", path: "", id: hemorrhage.mac.Ident { dev: 0, ino: 0, changed: 0 } } }
+
+fn jobs_of(it: Item, at: u64) -> Vec<Job> {
+    let out: Vec<Job> = []
+    if it.path.is_empty() { return out }
+    if it.picks.len() == 0 {
+        out.push(Job { path: it.path.clone(), item: at, top: true })
+        return out
+    }
+    let known: Map<str, u64> = Map.new()
+    for p in it.picks {
+        if p.ends_with("/") {
+            out.push(Job { path: "${it.path}/${p[0..p.len() - 1]}", item: at })
+            continue
+        }
+        let (dir, name) = hemorrhage.rules.split_last("${it.path}/$p")
+        let k = known.get(dir) ?? out.len()
+        if k == out.len() {
+            known.insert(dir.clone(), k)
+            out.push(Job { path: dir, item: at, loose: [] })
+        }
+        out[k].loose.push(name)
+    }
+    out
+}
+
+fn is_output(name: str) -> bool { name == ".next" || name == "__pycache__" || name == ".dart_tool" }
+
+pub fn run(home: str, roots: Vec<str>, wide: bool, move places: Vec<Item>, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> Report needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Fs, std.tasks.Tasks } {
+    let start = std.perf.now_ns()
+    let q = Queue { jobs: [], busy: 0, items: [blank()], here: "", known: std.Set.new(), wide }
+    let devs: Vec<u32> = []
+    for i in 0..roots.len() {
+        devs.push(if hemorrhage.mac.ident_at(roots[i]) is .Some(id) { id.dev } else { 0 })
+        if wide && (is_skipped(hemorrhage.rules.split_last(roots[i]).1) || is_output(hemorrhage.rules.split_last(roots[i]).1) || hemorrhage.mac.is_remote(roots[i])) { continue }
+        q.jobs.push(Job { path: roots[i].clone(), item: SEARCH, root: i })
+    }
+    for it in move places {
+        let at = q.items.len()
+        q.jobs.append_move(jobs_of(it, at))
+        q.items.push(it)
+    }
+    let queue = std.sync.Mutex.new(move q)
+    let live = Live.new()
+    let extra: u64 = if show.is_some() { 1 } else { 0 }
+    let sums = std.tasks.for_n_bounded(threads + extra, threads + extra) { i =>
+        if i == threads {
+            if show is .Some(look) { hemorrhage.screen.watch_scan(look, home, queue, live, stage) }
+            empty()
+        } else {
+            work(devs, wide, queue, live)
+        }
+    }
+    let stopped = live.stop.load(.Relaxed) != 0
+    let end = std.sync.Mutex.into_inner(move queue)
+    let items = std.mem.take(mut end.items)
+    let report = Report { items: [], files: 0, dirs: 0, errors: 0, took_ms: 0, stopped }
+    let lost: std.Set<u64> = std.Set.new()
+    let ties: Map<(u64, u64, u32, bool), (u32, u32, u64)> = Map.new()
+    for s in sums {
+        report.dirs += s.dirs
+        report.files += s.seen
+        report.errors += s.errors
+        for i in 0..s.items.len() {
+            let t = s.items[i]
+            items[i].bytes += t.bytes
+            items[i].files += t.files
+            items[i].flags |= t.flags
+            items[i].newest = std.num.max(items[i].newest, t.newest)
+            items[i].later = std.num.max(items[i].later, t.later)
+        }
+        for x in s.lost { let _ = lost.insert(x) }
+        for t in s.tied {
+            let key = (t.item, t.id, t.dev, t.link)
+            let had = ties.get(key) ?? (0u32, t.need, t.size)
+            ties.insert(key, (had.0 + 1, t.need, t.size))
+        }
+    }
+    ties.for_each { k, v =>
+        if v.0 >= v.1 { items[k.0].bytes += v.2 } else { items[k.0].kept += v.2 }
+    }
+    let first = true
+    for it in move items {
+        if first { first = false } else if roots.len() == 0 || (it.kind != hemorrhage.rules.Kind.Project && it.group != hemorrhage.clean.PROJECT) || !lost.contains(it.root) { report.items.push(it) }
+    }
+    report.lost = lost.len()
+    report.took_ms = (std.perf.now_ns() - start) / 1000000
+    report
+}
+
+pub fn Report.sort(mut r: Report) {
+    r.items.sort_by { a, b => if a.bytes == b.bytes { if a.kept == b.kept { if a.flags & PART == b.flags & PART { a.path.cmp(b.path) } else { (b.flags & PART).cmp(a.flags & PART) } } else { b.kept.cmp(a.kept) } } else { b.bytes.cmp(a.bytes) } }
+}

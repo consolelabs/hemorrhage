@@ -1,0 +1,7 @@
+.blood/
+/hemorrhage
+/build/
+/.build/
+.claude/
+__pycache__/
+.DS_Store

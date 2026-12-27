@@ -1,0 +1,402 @@
+namespace hemorrhage.leftovers
+
+pub struct Piece { path: str, own: bool, on: bool, bytes: u64 = 0 }
+
+const COMMON: str = " music notes photos finder safari preview calendar contacts messages reminders clock weather stocks books news podcasts voice files store system helper agent daemon service update sync backup cloud manager monitor server client worker runner launcher driver plugin extension widget utility "
+const MAKERS: str = " google adobe microsoft apple mozilla jetbrains autodesk epic steam amazon oracle java python node npm brew homebrew docker github gitlab jamf affinity corel unity valve blizzard riot zoom meta facebook nvidia intel logitech "
+
+pub fn is_common(name: str) -> bool { !name.contains(" ") && COMMON.contains(" ${hemorrhage.pick.lower(name)} ") }
+fn is_maker(name: str) -> bool { !name.contains(" ") && MAKERS.contains(" ${hemorrhage.pick.lower(name)} ") }
+
+pub fn holds_id(name: str, id: str) -> bool {
+    let from: u64 = 0
+    while from + id.len() <= name.len() {
+        let rest = name[from..name.len()].clone()
+        let at = rest.find(id) ?? rest.len()
+        if at >= rest.len() { return false }
+        let start = from + at
+        let end = start + id.len()
+        if (start == 0 || name.byte(start - 1) == '.') && (end == name.len() || name.byte(end) == '.') { return true }
+        from = start + 1
+    }
+    false
+}
+
+fn starts_id(name: str, id: str) -> bool { name == id || name.starts_with("$id.") }
+
+struct Bag { home: str, seen: std.Set<str>, found: Vec<str> }
+
+fn Bag.add(mut b: Bag, path: str) needs { std.sys.Fs } {
+    if !hemorrhage.config.exists(path) { return }
+    let real = hemorrhage.apps.mark_of(path)
+    if b.seen.contains(real) || hemorrhage.shield.guards(b.home, path) { return }
+    let name = hemorrhage.pick.lower(hemorrhage.rules.split_last(path).1)
+    let up = hemorrhage.rules.split_last(path).0
+    for x in ["claude", "opencode", "codex", "gemini", "kiro"] { if (name == x || name == ".$x") && (up == b.home || up == "${b.home}/.config" || up == "${b.home}/.cache" || up == "${b.home}/.local/share") { return } }
+    let _ = b.seen.insert(real)
+    b.found.push(path.clone())
+}
+
+fn Bag.lib(mut b: Bag, path: str) needs { std.sys.Fs } { b.add("${b.home}/Library/$path") }
+
+fn Bag.each(mut b: Bag, dir: str, id: str) needs { std.sys.Fs } { for e in hemorrhage.kit.list("${b.home}/Library/$dir") { if e.kind == std.sys.FileKind.Dir && holds_id(e.name, id) { b.lib("$dir/${e.name}") } } }
+
+pub fn helpers(app: str) -> Vec<str> needs { hemorrhage.plist.Objects, std.sys.Fs } {
+    let out: Vec<str> = []
+    let left: u64 = 6000
+    dig("$app/Contents", 12, false, mut out, mut left)
+    out
+}
+
+fn dig(dir: str, deep: u64, open: bool, mut out: Vec<str>, mut left: u64) needs { hemorrhage.plist.Objects, std.sys.Fs } {
+    if left == 0 || deep == 0 || out.len() >= 128 { return }
+    left -= 1
+    for e in hemorrhage.kit.list(dir) {
+        if e.kind != std.sys.FileKind.Dir || e.name.ends_with(".lproj") || e.name == "Headers" || e.name == "_CodeSignature" { continue }
+        let path = "$dir/${e.name}"
+        if e.name.ends_with(".xpc") || e.name.ends_with(".appex") || (e.name.ends_with(".app") && open) {
+            let id = hemorrhage.plist.text(hemorrhage.plist.get(hemorrhage.plist.load("$path/Contents/Info.plist"), "CFBundleIdentifier"))
+            if hemorrhage.apps.is_id(id) && !id.starts_with("org.sparkle-project.") && !out.contains(id) { out.push(id) }
+        }
+        dig(path, deep - 1, path.ends_with("/Contents/Library/LoginItems") || path.ends_with("/Contents/Preferences"), mut out, mut left)
+    }
+}
+
+fn spaced(name: str, by: str) -> str { name.replace(" ", by) }
+
+fn is_version(s: str) -> bool {
+    if s.is_empty() { return true }
+    let parts = s.split(".")
+    if parts[0].len() != 4 { return false }
+    for p in parts {
+        if p.is_empty() { return false }
+        for b in std.bytes.of_str(p) { if b < '0' || b > '9' { return false } }
+    }
+    true
+}
+
+fn Bag.versions(mut b: Bag, dir: str, name: str) needs { std.sys.Fs } { for e in hemorrhage.kit.list("${b.home}/Library/$dir") { if e.kind == std.sys.FileKind.Dir && e.name.starts_with(name) && is_version(e.name[name.len()..e.name.len()]) { b.lib("$dir/${e.name}") } } }
+
+fn leaf(id: str, file: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let last = id.split(".")[id.split(".").len() - 1].clone()
+    let bare = spaced(file, "")
+    let raw = std.bytes.of_str(last)
+    if raw.len() < 8 || bare.len() < 3 || raw.len() <= bare.len() || !hemorrhage.pick.lower(last).starts_with(hemorrhage.pick.lower(bare)) { return out }
+    let next = raw[bare.len()]
+    if !((next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9')) { return out }
+    let camel = false
+    for i in 1..raw.len() { if raw[i] >= 'A' && raw[i] <= 'Z' && raw[i - 1] >= 'a' && raw[i - 1] <= 'z' { camel = true } }
+    if !camel { return out }
+    let tail: Vec<u8> = []
+    for i in bare.len()..raw.len() {
+        if raw[i] >= 'A' && raw[i] <= 'Z' && (i == bare.len() || (raw[i - 1] >= 'a' && raw[i - 1] <= 'z')) { tail.push(' ') }
+        tail.push(raw[i])
+    }
+    let words = std.text.from_utf8(tail) ?? ""
+    out.push(last)
+    if !words.is_empty() { out.push("$file$words") }
+    out
+}
+
+fn Bag.named(mut b: Bag, name: str) needs { std.sys.Fs } {
+    if name.len() < 2 || is_maker(name) { return }
+    let low = hemorrhage.pick.lower(name)
+    b.lib("Application Support/$name")
+    if !is_common(name) && name.len() > 2 {
+        b.lib("Caches/$name")
+        b.lib("Logs/$name")
+    }
+    b.lib("Preferences/$name")
+    b.lib("Preferences/$name.plist")
+    b.lib("Saved Application State/$name.savedState")
+    b.add("${b.home}/.config/$name")
+    b.add("${b.home}/.cache/$name")
+    b.add("${b.home}/.cache/$low")
+    b.add("${b.home}/.local/share/$name")
+}
+
+fn Bag.plugins(mut b: Bag, name: str) needs { std.sys.Fs } {
+    if name.len() < 2 { return }
+    for p in ["Services/*.workflow", "QuickLook/*.qlgenerator", "Internet Plug-Ins/*.plugin", "Audio/Plug-Ins/Components/*.component", "Audio/Plug-Ins/VST/*.vst", "Audio/Plug-Ins/VST3/*.vst3", "Audio/Plug-Ins/Digidesign/*.dpm", "PreferencePanes/*.prefPane", "Input Methods/*.app", "Screen Savers/*.saver", "Frameworks/*.framework", "Contextual Menu Items/*.plugin", "Spotlight/*.mdimporter", "ColorPickers/*.colorPicker", "Workflows/*.workflow", "Address Book Plug-Ins/*.bundle", "Accessibility/*.bundle"] { b.lib(p.replace("*", name)) }
+}
+
+fn Bag.owned(mut b: Bag, id: str) needs { std.sys.Fs } {
+    for p in ["Application Support/*", "Caches/*", "Logs/*", "Saved Application State/*.savedState", "Containers/*", "WebKit/*", "WebKit/com.apple.WebKit.WebContent/*", "HTTPStorages/*", "HTTPStorages/*.binarycookies", "Cookies/*.binarycookies", "Application Scripts/*", "Input Methods/*.app", "Autosave Information/*", "SyncedPreferences/*.plist", "Caches/com.plausiblelabs.crashreporter.data/*", "Caches/*.ShipIt", "Caches/com.crashlytics.data/*", "Application Support/com.bugsnag.Bugsnag/*", "Preferences/*.plist", "Preferences/*", "Caches/com.apple.nsurlsessiond/Downloads/*"] { b.lib(p.replace("*", id)) }
+    for w in ["nightly", "beta", "alpha", "dev", "canary", "preview", "insider", "edge", "stable", "release", "rc", "lts"] { b.lib("Application Support/$id.$w") }
+    for e in ["sfl2", "sfl3", "sfl4"] { b.lib("Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/$id.$e") }
+    b.hosts(id)
+    for d in ["Group Containers", "Application Scripts", "Containers", "Application Support/FileProvider"] { b.each(d, id) }
+}
+
+fn Bag.hosts(mut b: Bag, id: str) needs { std.sys.Fs } {
+    let low = hemorrhage.pick.lower(id)
+    for e in hemorrhage.kit.list("${b.home}/Library/Preferences/ByHost") {
+        if !e.name.ends_with(".plist") { continue }
+        let stem = e.name[0..e.name.len() - 6].clone()
+        let at = stem.rfind(".") ?? 0
+        if at == 0 || hemorrhage.pick.lower(stem[0..at].clone()) != low { continue }
+        let hex = true
+        for c in std.bytes.of_str(stem[at + 1..stem.len()]) { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '-') { hex = false } }
+        if hex { b.lib("Preferences/ByHost/${e.name}") }
+    }
+}
+
+fn Bag.helper(mut b: Bag, id: str) needs { std.sys.Fs } {
+    for p in ["Application Scripts/*", "Application Support/FileProvider/*", "Caches/*", "Containers/*", "HTTPStorages/*", "HTTPStorages/*.binarycookies", "Preferences/*.plist", "WebKit/*"] { b.lib(p.replace("*", id)) }
+    b.hosts(id)
+}
+
+fn Bag.numbered(mut b: Bag, id: str) needs { hemorrhage.plist.Objects, std.sys.Fs } {
+    for e in hemorrhage.kit.list("${b.home}/Library/Containers") {
+        if e.kind != std.sys.FileKind.Dir || e.name.len() != 36 || e.name.count("-") != 4 { continue }
+        let d = hemorrhage.plist.load("${b.home}/Library/Containers/${e.name}/.com.apple.containermanagerd.metadata.plist")
+        if hemorrhage.plist.text(hemorrhage.plist.get(d, "MCMMetadataIdentifier")) == id { b.lib("Containers/${e.name}") }
+    }
+}
+
+fn close(s: str) -> str { hemorrhage.pick.lower(s).replace(" ", "").replace("-", "") }
+
+fn Bag.vendor(mut b: Bag, id: str, file: str) needs { std.sys.Fs } {
+    if file.len() < 4 || is_common(file) { return }
+    let parts = id.split(".")
+    let maker = parts[parts.len() - 2].clone()
+    let product = parts[parts.len() - 1].clone()
+    let domain = parts[1].clone()
+    let low = hemorrhage.pick.lower(file)
+    let shapes: Vec<str> = [low.clone(), spaced(low, ""), spaced(low, "-"), spaced(low, "_")]
+    for top in ["Application Support", "Caches", "Logs"] {
+        for e in hemorrhage.kit.list("${b.home}/Library/$top") {
+            if e.kind != std.sys.FileKind.Dir { continue }
+            let name = hemorrhage.pick.lower(e.name)
+            let by_maker = maker.len() >= 3 && (name == hemorrhage.pick.lower(maker) || (close(maker).len() >= 4 && close(name) == close(maker)))
+            let by_domain = domain.len() >= 3 && (name == hemorrhage.pick.lower(domain) || (close(domain).len() >= 4 && close(name) == close(domain)))
+            if !by_maker && !by_domain { continue }
+            for k in hemorrhage.kit.list("${b.home}/Library/$top/${e.name}") {
+                if k.kind != std.sys.FileKind.Dir { continue }
+                let kid = hemorrhage.pick.lower(k.name)
+                let hit = by_maker && product.len() >= 3 && !is_common(product) && fits_word(kid, hemorrhage.pick.lower(product))
+                for s in shapes { if fits_word(kid, s) { hit = true } }
+                if hit { b.lib("$top/${e.name}/${k.name}") }
+            }
+        }
+    }
+}
+
+fn fits_word(name: str, word: str) -> bool { name == word || name.starts_with("$word ") || name.starts_with("$word-") || name.starts_with("${word}_") || name.starts_with("$word.") }
+
+pub fn inside(app: str, program: str) -> bool needs { std.sys.Fs } { !program.is_empty() && program.starts_with("/") && hemorrhage.config.is_file(program) && hemorrhage.procs.within(hemorrhage.apps.real(app), hemorrhage.apps.real(program)) }
+
+pub fn agents(home: str, app: hemorrhage.apps.App) -> Vec<str> needs { hemorrhage.plist.Objects, std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in hemorrhage.kit.list("$home/Library/LaunchAgents") {
+        if e.kind != std.sys.FileKind.File || !e.name.ends_with(".plist") || e.name.starts_with("com.apple.") { continue }
+        let path = "$home/Library/LaunchAgents/${e.name}"
+        let d = hemorrhage.plist.load(path)
+        let program = hemorrhage.plist.text(hemorrhage.plist.get(d, "Program"))
+        if program.is_empty() { program = hemorrhage.plist.text(hemorrhage.plist.at(hemorrhage.plist.get(d, "ProgramArguments"), 0)) }
+        if (hemorrhage.apps.is_id(app.id) && e.name == "${app.id}.plist") || inside(app.path, program) { out.push(path) }
+    }
+    out
+}
+
+fn Bag.browsers(mut b: Bag, app: str) needs { std.sys.Fs } {
+    let base = "${b.home}/Library/Application Support"
+    let dirs: Vec<str> = []
+    for e in hemorrhage.kit.list(base) {
+        if e.kind != std.sys.FileKind.Dir { continue }
+        dirs.push("$base/${e.name}/NativeMessagingHosts")
+        let has = false
+        for x in ["Google", "BraveSoftware", "Microsoft", "Arc", "Vivaldi", "Mozilla", "com.operasoftware"] { if e.name.starts_with(x) { has = true } }
+        if has { for k in hemorrhage.kit.list("$base/${e.name}") { if k.kind == std.sys.FileKind.Dir { dirs.push("$base/${e.name}/${k.name}/NativeMessagingHosts") } } }
+    }
+    for d in dirs {
+        for f in hemorrhage.kit.list(d) {
+            if f.kind != std.sys.FileKind.File || !f.name.ends_with(".json") { continue }
+            let raw = std.sys.Fs.read_regular_bounded("$d/${f.name}", 65536) catch { std.sys.IoError { .. } => continue }
+            let v = std.json.Value.parse_bytes(raw) catch { std.json.Bad { .. } => continue }
+            let none: std.json.Value = .Null
+            if inside(app, (v.get("path") ?? none).as_str() ?? "") { b.add("$d/${f.name}") }
+        }
+    }
+}
+
+fn Bag.crashes(mut b: Bag, dir: str, word: str, plist: bool) needs { std.sys.Fs } {
+    if word.len() < 3 || word == "Electron" { return }
+    for e in hemorrhage.kit.list(dir) {
+        if e.kind != std.sys.FileKind.File { continue }
+        if plist {
+            if e.name.starts_with("${word}_") && e.name.ends_with(".plist") { b.add("$dir/${e.name}") }
+            continue
+        }
+        let good = false
+        for x in [".ips", ".crash", ".spin", ".diag"] { if e.name.ends_with(x) { good = true } }
+        if !good { continue }
+        for w in [word.clone(), "$word Helper"] { for s in [".", "_", "-"] { if e.name.starts_with("$w$s") { b.add("$dir/${e.name}") } } }
+    }
+}
+
+fn Bag.makers(mut b: Bag, a: hemorrhage.apps.App) needs { std.sys.Fs } {
+    let id = hemorrhage.pick.lower(a.id)
+    let n = a.file.clone()
+    let low = hemorrhage.pick.lower(n)
+    if low.contains("deveco") || (id.contains("huawei") && id.contains("deveco")) { for t in ["Caches/Huawei", "Logs/Huawei"] { for e in hemorrhage.kit.list("${b.home}/Library/$t") { if e.kind == std.sys.FileKind.Dir && e.name.starts_with("DevEcoStudio") { b.lib("$t/${e.name}") } } } }
+    if (low.contains("android") && low.contains("studio")) || (id.contains("google") && id.contains("android") && id.contains("studio")) {
+        for x in ["cache", "build-cache", "breakpad"] { b.add("${b.home}/.android/$x") }
+        b.versions("Application Support/Google", "AndroidStudio")
+    }
+    if low.contains("xcode") || (id.contains("apple") && id.contains("xcode")) {
+        for x in ["Xcode/DerivedData", "Xcode/iOS DeviceSupport", "Xcode/macOS DeviceSupport", "Xcode/watchOS DeviceSupport", "Xcode/tvOS DeviceSupport", "Xcode/xrOS DeviceSupport", "Xcode/visionOS DeviceSupport", "CoreSimulator/Caches"] { b.lib("Developer/$x") }
+        b.add("${b.home}/.Xcode")
+    }
+    let jet = id.contains("jetbrains")
+    for x in ["IntelliJ", "PyCharm", "WebStorm", "GoLand", "RubyMine", "PhpStorm", "CLion", "DataGrip", "Rider"] { if n.contains(x) { jet = true } }
+    if jet { for t in ["Application Support/JetBrains", "Caches/JetBrains", "Logs/JetBrains"] { b.versions(t, n) } }
+    if id.starts_with("com.jetbrains.") && a.selector.len() > 5 && !a.selector.contains("/") && !a.selector.starts_with(".") { for t in ["Application Support/JetBrains", "Caches/JetBrains", "Logs/JetBrains", "Preferences"] { b.lib("$t/${a.selector}") } }
+    if low.contains("godot") { b.lib("Application Support/Godot") }
+    if id.contains("microsoft") && id.contains("vscode") {
+        b.lib("Caches/com.microsoft.VSCode.ShipIt")
+        b.lib("Caches/com.microsoft.VSCodeInsiders.ShipIt")
+        let next = id.contains("insiders")
+        b.add("${b.home}/${if next { ".vscode-insiders" } else { ".vscode" }}")
+        b.lib("Application Support/${if next { "Code - Insiders" } else { "Code" }}")
+        b.lib("Caches/${if next { "com.microsoft.VSCodeInsiders" } else { "com.microsoft.VSCode" }}")
+    }
+    if n.contains("Docker") {
+        b.add("${b.home}/.docker/buildx")
+        b.add("${b.home}/.docker/scan")
+    }
+    if id == "com.maestro.studio" || low.contains("maestro studio") || low.contains("maestrostudio") { b.add("${b.home}/.mobiledev") }
+    if id == "net.ankiweb.anki" || low == "anki" { b.lib("Application Support/AnkiProgramFiles") }
+    if id == "com.anthropic.claudefordesktop" {
+        b.lib("Application Support/Claude-3p")
+        b.lib("Logs/Claude-3p")
+    }
+    if id == "com.google.antigravity" { b.add("${b.home}/.antigravity") }
+    if id == "com.raycast.macos" { for t in ["Application Support", "Application Scripts", "Containers", "Caches", "Application Support/Code/User/globalStorage"] { for e in hemorrhage.kit.list("${b.home}/Library/$t") {
+        let x = hemorrhage.pick.lower(e.name)
+        if e.kind == std.sys.FileKind.Dir && x.contains("raycast") && !x.contains("raycast-x") { b.lib("$t/${e.name}") }
+    } } }
+    if id.starts_with("dev.zed.zed-") { for e in hemorrhage.kit.list("${b.home}/Library/HTTPStorages") { if e.name.starts_with("dev.zed.Zed-") { b.lib("HTTPStorages/${e.name}") } } }
+    if a.cover && a.file == a.id { for x in ["App Settings/$n.plist", "Keymapping/$n.plist", "Entitlements/$n.plist", "Keymapping/$n"] { b.lib("Containers/io.playcover.PlayCover/$x") } }
+}
+
+pub fn find(home: str, a: hemorrhage.apps.App, inner: Vec<str>, cache: str) -> Vec<str> needs { hemorrhage.plist.Objects, std.sys.Fs } {
+    let b = Bag { home: home.clone(), seen: std.Set.new(), found: [] }
+    let n = a.file.clone()
+    let low = hemorrhage.pick.lower(n)
+    let good = hemorrhage.apps.is_id(a.id)
+    if n.contains("/") || n.starts_with(".") || (!good && n.len() < 2) { return [] }
+    b.named(n)
+    b.plugins(n)
+    if n.len() >= 3 && !is_common(n) && n != "Electron" {
+        b.lib("Caches/SentryCrash/$n")
+        b.lib("Caches/KSCrash/$n")
+        for x in [spaced(n, "-"), spaced(low, "-"), spaced(n, ""), spaced(low, "")] {
+            b.lib("Caches/$x-updater")
+            b.lib("Application Support/Caches/$x-updater")
+        }
+    }
+    if n.len() > 3 && n.contains(" ") {
+        for x in [spaced(n, ""), spaced(n, "_"), spaced(n, "-")] {
+            b.lib("Application Support/$x")
+            b.lib("Preferences/$x")
+            b.lib("Preferences/$x.plist")
+        }
+        b.lib("Caches/${spaced(n, "")}")
+        b.lib("Logs/${spaced(n, "")}")
+        b.lib("Saved Application State/${spaced(n, "")}.savedState")
+        for x in [spaced(low, ""), spaced(low, "-"), spaced(low, "_")] { for d in [".config", ".cache", ".local/share"] { b.add("$home/$d/$x") } }
+    }
+    let base = hemorrhage.apps.base_name(n)
+    if base != n && base.len() >= 3 {
+        b.named(base)
+        for d in [".config", ".cache", ".local/share"] { if !is_maker(base) { b.add("$home/$d/${hemorrhage.pick.lower(base)}") } }
+    }
+    if good {
+        b.owned(a.id)
+        b.numbered(a.id)
+        b.vendor(a.id, n)
+        for x in leaf(a.id, n) { for p in ["Application Support/*", "Caches/*", "Logs/*", "Preferences/*.plist", "Saved Application State/*.savedState"] { b.lib(p.replace("*", x)) } }
+        if !cache.is_empty() { b.add("$cache/${a.id}") }
+        for x in inner { if x != a.id { b.helper(x) } }
+    }
+    for x in agents(home, a) { b.add(x) }
+    b.browsers(a.path)
+    b.makers(a)
+    b.crashes("$home/Library/Application Support/CrashReporter", n, true)
+    b.crashes("$home/Library/Application Support/CrashReporter", spaced(n, ""), true)
+    b.crashes("$home/Library/Logs/DiagnosticReports", if a.exec.is_empty() { spaced(n, "") } else { a.exec.clone() }, false)
+    let out: Vec<str> = []
+    for x in b.found {
+        let nested = false
+        for y in b.found { if x != y && hemorrhage.procs.within(y, x) { nested = true } }
+        if !nested { out.push(x.clone()) }
+    }
+    out
+}
+
+pub fn is_own_cache(home: str, path: str) -> bool {
+    if path.starts_with("$home/Library/Logs/") { return true }
+    if !path.starts_with("$home/Library/Caches/") { return false }
+    let first = hemorrhage.shield.part_after(path, "/Library/Caches/")
+    let kept: Vec<str> = ["com.spotify.client", "com.raycast.macos", "MullvadBrowser", "Buzz"]
+    !kept.contains(first)
+}
+
+fn named_by(name: str, id: str, inner: Vec<str>) -> bool {
+    let low = hemorrhage.pick.lower(name)
+    let own = hemorrhage.pick.lower(id)
+    if low == own { return true }
+    for x in inner { if low == hemorrhage.pick.lower(x) && low.starts_with("$own.") { return true } }
+    false
+}
+
+fn cut(name: str, end: str) -> str { if name.ends_with(end) { name[0..name.len() - end.len()].clone() } else { "" } }
+
+pub fn is_own_data(home: str, path: str, id: str, inner: Vec<str>) -> bool {
+    if !hemorrhage.apps.is_id(id) { return false }
+    let (dir, name) = hemorrhage.rules.split_last(path)
+    if dir.contains("/var/folders/") && dir.ends_with("/C") { return named_by(name, id, inner) }
+    if !dir.starts_with("$home/Library/") { return false }
+    let d = dir[home.len() + 9..dir.len()].clone()
+    if d == "Preferences" { return named_by(cut(name, ".plist"), id, inner) }
+    if d == "Saved Application State" { return named_by(cut(name, ".savedState"), id, inner) }
+    if d == "HTTPStorages" || d == "Cookies" { return named_by(name, id, inner) || named_by(cut(name, ".binarycookies"), id, inner) }
+    (d == "Application Support" || d == "WebKit" || d == "Containers" || d == "Application Scripts") && named_by(name, id, inner)
+}
+
+pub fn is_precious(home: str, path: str) -> bool {
+    let low = hemorrhage.pick.lower(path)
+    let lib = hemorrhage.pick.lower("$home/Library")
+    if low.starts_with("$lib/group containers/") || hemorrhage.procs.within("$lib/containers/com.isaacmarovitz.whisky", low) || hemorrhage.procs.within("$lib/containers/com.utmapp.utm", low) || low.contains("/.cache/lm-studio") { return true }
+    let (dir, name) = hemorrhage.rules.split_last(low)
+    for id in ["net.imput.helium", "company.thebrowser.browser", "com.duckduckgo.macos.browser", "com.ardia.browser", "com.sigmaos.sigmaos.macos", "com.apple.safaritechnologypreview", "com.kagi.kagimacos"] { if name == id && dir != "$lib/caches" { return true } else if name == "$id.binarycookies" && dir == "$lib/cookies" { return true } }
+    let base = "$lib/application support/"
+    if !low.starts_with(base) { return false }
+    let rest = low[base.len()..low.len()].clone()
+    for x in ["google/chrome", "bravesoftware", "microsoft edge", "com.operasoftware.opera"] { if rest.starts_with(x) { return true } }
+    let top = rest.split("/")[0].clone()
+    let all: Vec<str> = ["chromium", "vivaldi", "arc", "dia", "firefox", "zen", "orion", "crossover", "virtualbuddy", "openemu", "dolphin", "pcsx2", "retroarch", "prismlauncher", "minecraft", "citra", "cemu", "ryujinx", "ppsspp", "rpcs3", "multimc", "atlauncher"]
+    all.contains(top)
+}
+
+pub fn system(a: hemorrhage.apps.App, inner: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let n = a.file.clone()
+    let good = hemorrhage.apps.is_id(a.id)
+    let tries: Vec<str> = []
+    for p in ["Application Support/*", "Preferences/*", "Preferences/*.plist", "Frameworks/*.framework", "Internet Plug-Ins/*.plugin", "Input Methods/*.app", "Audio/Plug-Ins/Components/*.component", "Audio/Plug-Ins/VST/*.vst", "Audio/Plug-Ins/VST3/*.vst3", "Audio/Plug-Ins/Digidesign/*.dpm", "QuickLook/*.qlgenerator", "PreferencePanes/*.prefPane", "Screen Savers/*.saver", "Extensions/*.kext", "Caches/*"] { if !is_maker(n) { tries.push("/Library/${p.replace("*", n)}") } }
+    if good { for p in ["Application Support/*", "LaunchAgents/*.plist", "LaunchDaemons/*.plist", "Preferences/*.plist", "Receipts/*.bom", "Receipts/*.plist", "Input Methods/*.app", "Caches/*"] { tries.push("/Library/${p.replace("*", a.id)}") } }
+    for t in tries { if t != a.path && hemorrhage.config.exists(t) && !out.contains(t) { out.push(t.clone()) } }
+    for d in ["/Library/LaunchAgents", "/Library/LaunchDaemons", "/Library/PrivilegedHelperTools", "/private/var/db/receipts"] {
+        for e in hemorrhage.kit.list(d) {
+            let hit = good && starts_id(e.name, a.id)
+            if d.contains("/Library/Launch") && n.len() >= 5 && !is_common(n) && !is_maker(n) && !e.name.starts_with("com.apple.") && e.name.contains(n) { hit = true }
+            if d.ends_with("Tools") && n.len() >= 5 && !is_common(n) && !is_maker(n) && fits_word(hemorrhage.pick.lower(e.name), hemorrhage.pick.lower(n)) { hit = true }
+            if hit && !out.contains("$d/${e.name}") { out.push("$d/${e.name}") }
+        }
+    }
+    out.sort()
+    out
+}

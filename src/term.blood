@@ -1,0 +1,195 @@
+namespace hemorrhage.term
+
+@derive(Copy, Eq)
+pub enum Key { None, Up, Down, Left, Right, Top, Bottom, Enter, Space, Delete, Quit, Other, Char { c: u8 } }
+
+pub struct Term { saved: hemorrhage.mac.Mode, raw: bool, color: bool, moving: bool, keys: Vec<u8>, shown: bool = true, last: u8 = 0 }
+
+@derive(Copy)
+pub struct Size { rows: u64, cols: u64 }
+
+pub fn put(s: str) needs { hemorrhage.mac.Sys } { put_bytes(std.bytes.of_str(s)) }
+
+pub fn put_bytes(all: [u8]) needs { hemorrhage.mac.Sys } {
+    let at: u64 = 0
+    while at < all.len() {
+        let n = hemorrhage.mac.Sys.write(1, all[at..all.len()])
+        if n <= 0 { return }
+        at += n.to_u64()
+    }
+}
+
+pub fn size() -> Size needs { hemorrhage.mac.Sys } {
+    let w = hemorrhage.mac.Window { rows: 0, cols: 0, x: 0, y: 0 }
+    let ok = hemorrhage.mac.Sys.window(1, 1074295912, mut w)
+    if ok != 0 || w.cols == 0 || w.rows == 0 { return Size { rows: 24, cols: 80 } }
+    Size { rows: std.num.max(w.rows.to_u64(), 4), cols: std.num.max(w.cols.to_u64(), 16) }
+}
+
+pub fn open(color: bool, moving: bool) -> Term needs { hemorrhage.mac.Sys } {
+    let t = Term { saved: hemorrhage.mac.Mode { words: [0; 9] }, raw: false, color, moving, keys: [] }
+    if hemorrhage.mac.Sys.get_mode(0, mut t.saved) == 0 {
+        let raw = hemorrhage.mac.Mode { words: t.saved.words }
+        hemorrhage.mac.Sys.make_raw(mut raw)
+        t.raw = hemorrhage.mac.Sys.set_mode(0, 0, raw) == 0
+    }
+    put("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H")
+    t
+}
+
+pub fn none() -> Term { Term { saved: hemorrhage.mac.Mode { words: [0; 9] }, raw: false, color: false, moving: false, keys: [], shown: false } }
+
+pub fn Term.close(mut t: Term) needs { hemorrhage.mac.Sys } {
+    if !t.shown { return }
+    t.shown = false
+    put("\x1b[0m\x1b[?25h\x1b[?1049l")
+    if t.raw {
+        let _ = hemorrhage.mac.Sys.set_mode(0, 0, t.saved)
+        t.raw = false
+    }
+}
+
+pub fn Term.reopen(mut t: Term) needs { hemorrhage.mac.Sys } {
+    t.shown = true
+    if !t.raw {
+        let raw = hemorrhage.mac.Mode { words: t.saved.words }
+        hemorrhage.mac.Sys.make_raw(mut raw)
+        t.raw = hemorrhage.mac.Sys.set_mode(0, 0, raw) == 0
+    }
+    put("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H")
+}
+
+pub fn Term.pause(mut t: Term, note: str) -> bool needs { hemorrhage.mac.Sys } {
+    let raw = hemorrhage.mac.Mode { words: t.saved.words }
+    hemorrhage.mac.Sys.make_raw(mut raw)
+    if hemorrhage.mac.Sys.set_mode(0, 0, raw) != 0 { return false }
+    t.raw = true
+    t.drain()
+    put("\x1b[?25l$note")
+    let k: Key = .None
+    while k == Key.None || k == Key.Other { k = t.key(1000) }
+    put("\r\x1b[2K\x1b[?25h")
+    if hemorrhage.mac.Sys.set_mode(0, 0, t.saved) == 0 { t.raw = false }
+    menu_key(k) != Key.Quit
+}
+
+fn fill(mut t: Term, ms: i32) -> bool needs { hemorrhage.mac.Sys } {
+    let w = hemorrhage.mac.Wait { fd: 0, want: 1, got: 0 }
+    if hemorrhage.mac.Sys.poll(mut w, 1, ms) <= 0 { return false }
+    let buf: Vec<u8> = std.Vec.filled(64u64, 0u8)
+    let n = hemorrhage.mac.Sys.read(0, mut buf)
+    if n <= 0 {
+        t.keys.push(3)
+        return true
+    }
+    for i in 0..n.to_u64() { t.keys.push(buf[i]) }
+    true
+}
+
+pub fn Term.drain(mut t: Term) needs { hemorrhage.mac.Sys } {
+    let left: u64 = 64
+    while left > 0 && fill(mut t, 0) { left -= 1 }
+    t.keys.clear()
+}
+
+fn take(mut t: Term) -> u8 {
+    let c = t.keys[0]
+    t.keys = t.keys.slice(1, t.keys.len())
+    c
+}
+
+pub fn Term.key(mut t: Term, ms: i32) -> Key needs { hemorrhage.mac.Sys } {
+    if t.keys.len() == 0 && !fill(mut t, ms) { return .None }
+    let c = take(mut t)
+    t.last = c
+    if c == 27 {
+        if t.keys.len() == 0 && !fill(mut t, 40) { return .Quit }
+        if t.keys[0] != '[' && t.keys[0] != 'O' { return .Quit }
+        let _ = take(mut t)
+        if t.keys.len() == 0 && !fill(mut t, 40) { return .Quit }
+        let k = take(mut t)
+        t.last = k
+        if k == 'A' { return .Up }
+        if k == 'B' { return .Down }
+        if k == 'C' { return .Right }
+        if k == 'D' { return .Left }
+        if k == 'H' { return .Top }
+        if k == 'F' { return .Bottom }
+        let last = k
+        while last < 64 && (t.keys.len() > 0 || fill(mut t, 40)) { last = take(mut t) }
+        if last != '~' { return .Other }
+        if k == '1' || k == '7' { return .Top }
+        if k == '4' || k == '8' { return .Bottom }
+        if k == '5' { return .Left }
+        if k == '6' { return .Right }
+        return .Other
+    }
+    if c == 13 || c == 10 { return .Enter }
+    if c == ' ' { return .Space }
+    if c == 3 { return .Quit }
+    if c == 127 || c == 8 { return .Delete }
+    if c < 32 { return .Other }
+    .Char { c }
+}
+
+pub fn menu_key(k: Key) -> Key {
+    match k {
+        .Char { c } => {
+            if c == 'q' || c == 'Q' { .Quit } else if c == 'j' || c == 'J' { .Down } else if c == 'k' || c == 'K' { .Up } else if c == 'h' || c == 'H' { .Left } else if c == 'l' || c == 'L' { .Right } else if c == 'g' { .Top } else if c == 'G' { .Bottom } else { k }
+        }
+        _ => k,
+    }
+}
+
+pub struct Frame { out: std.bytes.Bytes, color: bool }
+
+pub fn Frame.new(color: bool) -> Frame {
+    let f = Frame { out: std.bytes.Bytes.with_capacity(8192), color }
+    f.out.push_str("\x1b[?2026h\x1b[H")
+    f
+}
+
+pub fn Frame.patch(color: bool) -> Frame { Frame { out: std.bytes.Bytes.with_capacity(256), color } }
+
+pub fn Frame.apply(mut f: Frame) needs { hemorrhage.mac.Sys } { put_bytes(f.out.view_of()) }
+
+pub fn Frame.line(mut f: Frame, s: str) {
+    f.out.push_str("\x1b[2K")
+    f.out.push_str(s)
+    f.out.push_str("\r\n")
+}
+
+pub fn Frame.last(mut f: Frame, s: str) {
+    f.out.push_str("\x1b[2K")
+    f.out.push_str(s)
+}
+
+pub fn Frame.to(mut f: Frame, x: u64, y: u64) {
+    f.out.push_str("\x1b[")
+    f.out.push_u64(y + 1)
+    f.out.push_str(";")
+    f.out.push_u64(x + 1)
+    f.out.push_str("H")
+}
+
+pub fn Frame.put(mut f: Frame, x: u64, y: u64, width: u64, s: str) {
+    f.to(x, y)
+    f.out.push_str("\x1b[")
+    f.out.push_u64(width)
+    f.out.push_str("X")
+    f.out.push_str(s)
+}
+
+pub fn Frame.wipe(mut f: Frame) { f.out.push_str("\x1b[0m\x1b[2J") }
+
+pub fn Frame.clear_rest(mut f: Frame) { f.out.push_str("\x1b[J") }
+
+pub fn Frame.send(mut f: Frame) needs { hemorrhage.mac.Sys } {
+    f.out.push_str("\x1b[?2026l")
+    put_bytes(f.out.view_of())
+}
+
+pub fn Frame.show(mut f: Frame) needs { hemorrhage.mac.Sys } {
+    f.out.push_str("\x1b[J\x1b[?2026l")
+    put_bytes(f.out.view_of())
+}

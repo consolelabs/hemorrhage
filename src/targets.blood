@@ -1,0 +1,1185 @@
+namespace hemorrhage.targets
+
+pub const PLACES: str = r#"essentials	User app cache	~/Library/Caches/*	a	0		caches
+essentials	User app logs	~/Library/Logs/*	a	0		logs
+essentials	User app logs	~/Library/Logs/DiagnosticReports/*	a	0		
+essentials	Trash	~/.Trash/*	a	0		trash
+app caches	Saved application states	~/Library/Saved Application State/*	a	0		
+app caches	WebKit network cache	~/Library/Caches/com.apple.WebKit.Networking/*	a	0		
+app caches	Diagnostic reports	~/Library/DiagnosticReports/*	a	0		
+app caches	QuickLook cache	~/Library/Caches/Quick Look/*	a	0		
+app caches	Safari incomplete downloads	~/Downloads/*.download	f	0		
+app caches	Chrome incomplete downloads	~/Downloads/*.crdownload	f	0		
+app caches	Partial incomplete downloads	~/Downloads/*.part	f	0		
+app caches	Identity caches	~/Library/IdentityCaches/*	a	0		
+app caches	Address Book photo cache	~/Library/Application Support/AddressBook/Sources/*/Photos.cache	a	0		
+app caches	Crash reporter data	~/Library/Application Support/CrashReporter/**	f	30		
+app caches	Messages sticker cache	~/Library/Messages/StickerCache/*	a	0		
+app caches	Messages preview attachment cache	~/Library/Messages/Caches/Previews/Attachments/*	a	0		
+app caches	Messages preview sticker cache	~/Library/Messages/Caches/Previews/StickerCache/*	a	0		
+app caches	App Store cache	~/Library/Containers/com.apple.AppStore/Data/Library/Caches/*	a	0		
+app caches	Apple Configurator temp files	~/Library/Containers/com.apple.configurator.xpc.InternetService/Data/tmp/*	a	0		
+app caches	Wallpaper aerials temp files	~/Library/Containers/com.apple.wallpaper.extension.aerials/Data/tmp/*	a	0		
+app caches	Geod temp files	~/Library/Containers/com.apple.geod/Data/tmp/*	a	0		
+app caches	Stocks cache	~/Library/Containers/com.apple.stocks/Data/Library/Caches/*	a	0		
+app caches	macOS Help system cache	~/Library/Caches/com.apple.helpd/*	a	0		
+app caches	Maps geo tile cache	~/Library/Caches/GeoServices/*	a	0		
+app caches	Memoji picker cache	~/Library/Containers/com.apple.AvatarUI.AvatarPickerMemojiPicker/Data/Library/Caches/*	a	0		
+app caches	Music album art cache	~/Library/Containers/com.apple.AMPArtworkAgent/Data/Library/Caches/*	a	0		
+app caches	CoreDevice service cache	~/Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/*	a	0		
+app caches	Apple Intelligence extension cache	~/Library/Containers/com.apple.NeptuneOneExtension/Data/Library/Caches/*	a	0		
+app caches	Apple Media Services temp files	~/Library/Containers/com.apple.AppleMediaServicesUI.UtilityExtension/Data/tmp/*	a	0		
+app caches	Apple Media Services cache	~/Library/Caches/com.apple.AppleMediaServices/*	a	0		
+app caches	Duet Expert cache	~/Library/Caches/com.apple.duetexpertd/*	a	0		
+app caches	Parsecd cache	~/Library/Caches/com.apple.parsecd/*	a	0		
+app caches	Apple Python cache	~/Library/Caches/com.apple.python/*	a	0		
+app caches	Sandboxed app caches	~/Library/Containers/*/Data/Library/Caches/*	a	0		sandbox
+app caches	Group Containers logs/caches	~/Library/Group Containers/*/Logs/*	a	0		group
+app caches	Group Containers logs/caches	~/Library/Group Containers/*/Library/Logs/*	a	0		group
+app caches	Group Containers logs/caches	~/Library/Group Containers/*/tmp/*	a	0		group
+app caches	Group Containers logs/caches	~/Library/Group Containers/*/Library/tmp/*	a	0		group
+app caches	Group Containers logs/caches	~/Library/Group Containers/*/Caches/*	a	0		group
+app caches	Group Containers logs/caches	~/Library/Group Containers/*/Library/Caches/*	a	0		group
+app caches	Handoff clipboard cache	~/Library/Group Containers/group.com.apple.coreservices.useractivityd/shared-pasteboard/*	a	0		hour
+browsers	Safari cache	~/Library/Caches/com.apple.Safari/*	a	0		
+browsers	Chrome cache	~/Library/Caches/Google/Chrome/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome app cache	~/Library/Application Support/Google/Chrome/*/Application Cache/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome code cache	~/Library/Application Support/Google/Chrome/*/Code Cache/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome GPU cache	~/Library/Application Support/Google/Chrome/*/GPUCache/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome Dawn cache	~/Library/Application Support/Google/Chrome/*/DawnCache/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome GR shader cache	~/Library/Application Support/Google/Chrome/*/GrShaderCache/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome Graphite Dawn cache	~/Library/Application Support/Google/Chrome/*/GraphiteDawnCache/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome component CRX cache	~/Library/Application Support/Google/Chrome/component_crx_cache/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome shader cache	~/Library/Application Support/Google/Chrome/ShaderCache/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome GR shader cache	~/Library/Application Support/Google/Chrome/GrShaderCache/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome Dawn cache	~/Library/Application Support/Google/Chrome/GraphiteDawnCache/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome crash reports	~/Library/Application Support/Google/Chrome/Crashpad/completed/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome on-device model cache	~/Library/Application Support/Google/Chrome/OptGuideOnDeviceModel/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome on-device classifier cache	~/Library/Application Support/Google/Chrome/OptGuideOnDeviceClassifierModel/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome optimization guide models	~/Library/Application Support/Google/Chrome/optimization_guide_model_store/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	
+browsers	Chrome Service Worker	~/Library/Application Support/Google/Chrome/*/Service Worker/CacheStorage/*/*	a	0		worker
+browsers	GoogleUpdater CRX cache	~/Library/Application Support/Google/GoogleUpdater/crx_cache/*	a	0		
+browsers	GoogleUpdater old files	~/Library/Application Support/Google/GoogleUpdater/*.old	a	0		
+browsers	Chromium cache	~/Library/Caches/Chromium/*	a	0	Chromium	
+browsers	Edge cache	~/Library/Caches/com.microsoft.edgemac/*	a	0		
+browsers	Ardia cache	~/Library/Caches/com.ardia.browser/Chromium/Default/Cache/*	a	0	Ardia,@/Ardia.app/	
+browsers	Ardia cache	~/Library/Caches/com.ardia.browser/Chromium/Default/Code Cache/*	a	0	Ardia,@/Ardia.app/	
+browsers	Ardia cache	~/Library/Caches/com.ardia.browser/Chromium/Profile */Cache/*	a	0	Ardia,@/Ardia.app/	
+browsers	Ardia cache	~/Library/Caches/com.ardia.browser/Chromium/Profile */Code Cache/*	a	0	Ardia,@/Ardia.app/	
+browsers	Ardia cache	~/Library/Application Support/com.ardia.browser/Chromium/Default/GPUCache/*	a	0	Ardia,@/Ardia.app/	
+browsers	Ardia cache	~/Library/Application Support/com.ardia.browser/Chromium/Default/DawnGraphiteCache/*	a	0	Ardia,@/Ardia.app/	
+browsers	Ardia cache	~/Library/Application Support/com.ardia.browser/Chromium/Default/DawnWebGPUCache/*	a	0	Ardia,@/Ardia.app/	
+browsers	Ardia cache	~/Library/Application Support/com.ardia.browser/Chromium/Profile */GPUCache/*	a	0	Ardia,@/Ardia.app/	
+browsers	Ardia cache	~/Library/Application Support/com.ardia.browser/Chromium/Profile */DawnGraphiteCache/*	a	0	Ardia,@/Ardia.app/	
+browsers	Ardia cache	~/Library/Application Support/com.ardia.browser/Chromium/Profile */DawnWebGPUCache/*	a	0	Ardia,@/Ardia.app/	
+browsers	Ardia cache	~/Library/Application Support/com.ardia.browser/Chromium/GraphiteDawnCache/*	a	0	Ardia,@/Ardia.app/	
+browsers	Ardia cache	~/Library/Application Support/com.ardia.browser/Chromium/component_crx_cache/*	a	0	Ardia,@/Ardia.app/	
+browsers	Ardia cache	~/Library/Application Support/com.ardia.browser/Chromium/extensions_crx_cache/*	a	0	Ardia,@/Ardia.app/	
+browsers	Dew cache	~/Library/Caches/Dew/*	a	0	Dew,@/Dew.app/	dew
+browsers	Dew cache	~/Library/Caches/com.dewbrowser.macos	a	0	Dew,@/Dew.app/	folders
+browsers	Arc cache	~/Library/Caches/company.thebrowser.Browser/*	a	0		needs Arc
+browsers	Arc code cache	~/Library/Application Support/Arc/*/Code Cache/*	a	0	Arc	
+browsers	Arc GPU cache	~/Library/Application Support/Arc/*/GPUCache/*	a	0	Arc	
+browsers	Arc Dawn cache	~/Library/Application Support/Arc/*/DawnCache/*	a	0	Arc	
+browsers	Arc GR shader cache	~/Library/Application Support/Arc/*/GrShaderCache/*	a	0	Arc	
+browsers	Arc Graphite Dawn cache	~/Library/Application Support/Arc/*/GraphiteDawnCache/*	a	0	Arc	
+browsers	Arc shader cache	~/Library/Application Support/Arc/ShaderCache/*	a	0	Arc	
+browsers	Arc GR shader cache	~/Library/Application Support/Arc/GrShaderCache/*	a	0	Arc	
+browsers	Arc Dawn cache	~/Library/Application Support/Arc/GraphiteDawnCache/*	a	0	Arc	
+browsers	Arc crash reports	~/Library/Application Support/Arc/Crashpad/completed/*	a	0	Arc	
+browsers	Arc code cache	~/Library/Application Support/Arc/User Data/*/Code Cache/*	a	0	Arc	
+browsers	Arc GPU cache	~/Library/Application Support/Arc/User Data/*/GPUCache/*	a	0	Arc	
+browsers	Arc Dawn cache	~/Library/Application Support/Arc/User Data/*/DawnCache/*	a	0	Arc	
+browsers	Arc GR shader cache	~/Library/Application Support/Arc/User Data/*/GrShaderCache/*	a	0	Arc	
+browsers	Arc Graphite Dawn cache	~/Library/Application Support/Arc/User Data/*/GraphiteDawnCache/*	a	0	Arc	
+browsers	Arc shader cache	~/Library/Application Support/Arc/User Data/ShaderCache/*	a	0	Arc	
+browsers	Arc GR shader cache	~/Library/Application Support/Arc/User Data/GrShaderCache/*	a	0	Arc	
+browsers	Arc Dawn cache	~/Library/Application Support/Arc/User Data/GraphiteDawnCache/*	a	0	Arc	
+browsers	Arc component CRX cache	~/Library/Application Support/Arc/User Data/component_crx_cache/*	a	0	Arc	
+browsers	Arc extensions CRX cache	~/Library/Application Support/Arc/User Data/extensions_crx_cache/*	a	0	Arc	
+browsers	Arc crash reports	~/Library/Application Support/Arc/User Data/Crashpad/completed/*	a	0	Arc	
+browsers	Arc Service Worker	~/Library/Application Support/Arc/*/Service Worker/CacheStorage/*/*	a	0		worker
+browsers	Arc Service Worker	~/Library/Application Support/Arc/User Data/*/Service Worker/CacheStorage/*/*	a	0		worker
+browsers	Dia cache	~/Library/Caches/company.thebrowser.dia/*	a	0		
+browsers	Dia HTTP cache	~/Library/Caches/Dia/User Data/*/Cache/*	a	0	Dia	needs Dia
+browsers	Dia code cache	~/Library/Caches/Dia/User Data/*/Code Cache/*	a	0	Dia	needs Dia
+browsers	Dia Graphite Dawn cache	~/Library/Application Support/Dia/User Data/GraphiteDawnCache/*	a	0	Dia	
+browsers	Dia GPU cache	~/Library/Application Support/Dia/User Data/GPUPersistentCache/*	a	0	Dia	
+browsers	Dia component CRX cache	~/Library/Application Support/Dia/User Data/component_crx_cache/*	a	0	Dia	
+browsers	Dia extensions CRX cache	~/Library/Application Support/Dia/User Data/extensions_crx_cache/*	a	0	Dia	
+browsers	Dia Dawn Graphite cache	~/Library/Application Support/Dia/User Data/*/DawnGraphiteCache/*	a	0	Dia	
+browsers	Dia Dawn WebGPU cache	~/Library/Application Support/Dia/User Data/*/DawnWebGPUCache/*	a	0	Dia	
+browsers	Dia GPU cache	~/Library/Application Support/Dia/User Data/*/GPUCache/*	a	0	Dia	
+browsers	Dia Service Worker	~/Library/Application Support/Dia/User Data/*/Service Worker/CacheStorage/*/*	a	0		worker
+browsers	Brave cache	~/Library/Caches/BraveSoftware/Brave-Browser/*	a	0	Brave Browser	needs BraveSoftware
+browsers	Brave app cache	~/Library/Application Support/BraveSoftware/Brave-Browser/*/Application Cache/*	a	0	Brave Browser	
+browsers	Brave code cache	~/Library/Application Support/BraveSoftware/Brave-Browser/*/Code Cache/*	a	0	Brave Browser	
+browsers	Brave GPU cache	~/Library/Application Support/BraveSoftware/Brave-Browser/*/GPUCache/*	a	0	Brave Browser	
+browsers	Brave Dawn cache	~/Library/Application Support/BraveSoftware/Brave-Browser/*/DawnCache/*	a	0	Brave Browser	
+browsers	Brave GR shader cache	~/Library/Application Support/BraveSoftware/Brave-Browser/*/GrShaderCache/*	a	0	Brave Browser	
+browsers	Brave Graphite Dawn cache	~/Library/Application Support/BraveSoftware/Brave-Browser/*/GraphiteDawnCache/*	a	0	Brave Browser	
+browsers	Brave component CRX cache	~/Library/Application Support/BraveSoftware/Brave-Browser/component_crx_cache/*	a	0	Brave Browser	
+browsers	Brave shader cache	~/Library/Application Support/BraveSoftware/Brave-Browser/ShaderCache/*	a	0	Brave Browser	
+browsers	Brave GR shader cache	~/Library/Application Support/BraveSoftware/Brave-Browser/GrShaderCache/*	a	0	Brave Browser	
+browsers	Brave Dawn cache	~/Library/Application Support/BraveSoftware/Brave-Browser/GraphiteDawnCache/*	a	0	Brave Browser	
+browsers	Brave crash reports	~/Library/Application Support/BraveSoftware/Brave-Browser/Crashpad/completed/*	a	0	Brave Browser	
+browsers	Brave Service Worker	~/Library/Application Support/BraveSoftware/Brave-Browser/*/Service Worker/CacheStorage/*/*	a	0		worker
+browsers	Helium cache	~/Library/Caches/net.imput.helium/*	a	0	Helium	needs net.imput.helium
+browsers	Helium GPU cache	~/Library/Application Support/net.imput.helium/*/GPUCache/*	a	0	Helium	
+browsers	Helium component cache	~/Library/Application Support/net.imput.helium/component_crx_cache/*	a	0	Helium	
+browsers	Helium extensions cache	~/Library/Application Support/net.imput.helium/extensions_crx_cache/*	a	0	Helium	
+browsers	Helium shader cache	~/Library/Application Support/net.imput.helium/GrShaderCache/*	a	0	Helium	
+browsers	Helium Dawn cache	~/Library/Application Support/net.imput.helium/GraphiteDawnCache/*	a	0	Helium	
+browsers	Helium shader cache	~/Library/Application Support/net.imput.helium/ShaderCache/*	a	0	Helium	
+browsers	Helium app cache	~/Library/Application Support/net.imput.helium/*/Application Cache/*	a	0	Helium	
+browsers	Helium Service Worker	~/Library/Application Support/net.imput.helium/*/Service Worker/CacheStorage/*/*	a	0	Helium	worker
+browsers	Yandex cache	~/Library/Caches/Yandex/YandexBrowser/*	a	0		needs Yandex
+browsers	Yandex shader cache	~/Library/Application Support/Yandex/YandexBrowser/ShaderCache/*	a	0		
+browsers	Yandex GR shader cache	~/Library/Application Support/Yandex/YandexBrowser/GrShaderCache/*	a	0		
+browsers	Yandex Dawn cache	~/Library/Application Support/Yandex/YandexBrowser/GraphiteDawnCache/*	a	0		
+browsers	Yandex GPU cache	~/Library/Application Support/Yandex/YandexBrowser/*/GPUCache/*	a	0		
+browsers	Firefox cache	~/Library/Caches/Firefox/*	a	0	Firefox	
+browsers	Firefox profile cache	~/Library/Application Support/Firefox/Profiles/*/cache2/*	a	0	Firefox	
+browsers	Opera cache	~/Library/Caches/com.operasoftware.Opera/*	a	0		
+browsers	Vivaldi cache	~/Library/Caches/com.vivaldi.Vivaldi/*	a	0		needs Vivaldi
+browsers	Vivaldi code cache	~/Library/Application Support/Vivaldi/*/Code Cache/*	a	0	Vivaldi	
+browsers	Vivaldi GPU cache	~/Library/Application Support/Vivaldi/*/GPUCache/*	a	0	Vivaldi	
+browsers	Vivaldi Dawn cache	~/Library/Application Support/Vivaldi/*/DawnCache/*	a	0	Vivaldi	
+browsers	Vivaldi GR shader cache	~/Library/Application Support/Vivaldi/*/GrShaderCache/*	a	0	Vivaldi	
+browsers	Vivaldi Graphite Dawn cache	~/Library/Application Support/Vivaldi/*/GraphiteDawnCache/*	a	0	Vivaldi	
+browsers	Vivaldi shader cache	~/Library/Application Support/Vivaldi/ShaderCache/*	a	0	Vivaldi	
+browsers	Vivaldi GR shader cache	~/Library/Application Support/Vivaldi/GrShaderCache/*	a	0	Vivaldi	
+browsers	Vivaldi Dawn cache	~/Library/Application Support/Vivaldi/GraphiteDawnCache/*	a	0	Vivaldi	
+browsers	Vivaldi crash reports	~/Library/Application Support/Vivaldi/Crashpad/completed/*	a	0	Vivaldi	
+browsers	Vivaldi Service Worker	~/Library/Application Support/Vivaldi/*/Service Worker/CacheStorage/*/*	a	0		worker
+browsers	Comet cache	~/Library/Caches/Comet/*	a	0		
+browsers	Orion cache	~/Library/Caches/com.kagi.kagimacOS/*	a	0		
+browsers	Zen cache	~/Library/Caches/zen/*	a	0		
+browsers	Chrome old versions	/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	versions
+browsers	Chrome old versions	~/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/*	a	0	Google Chrome,Google Chrome Helper,@/Google Chrome.app/	versions
+browsers	Edge old versions	/Applications/Microsoft Edge.app/Contents/Frameworks/Microsoft Edge Framework.framework/Versions/*	a	0	Microsoft Edge	versions
+browsers	Edge old versions	~/Applications/Microsoft Edge.app/Contents/Frameworks/Microsoft Edge Framework.framework/Versions/*	a	0	Microsoft Edge	versions
+browsers	Edge updater old versions	~/Library/Application Support/Microsoft/EdgeUpdater/apps/msedge-stable/*	a	0	Microsoft Edge	edge
+browsers	Brave old versions	/Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/*	a	0	Brave Browser	versions
+browsers	Brave old versions	~/Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/*	a	0	Brave Browser	versions
+browsers	QQ Browser cache	~/Library/Caches/com.tencent.QQBrowser3/*	a	0		needs QQBrowser3
+browsers	QQ Browser code cache	~/Library/Application Support/QQBrowser3/*/Code Cache/*	a	0	QQBrowser3	
+browsers	QQ Browser GPU cache	~/Library/Application Support/QQBrowser3/*/GPUCache/*	a	0	QQBrowser3	
+browsers	QQ Browser shader cache	~/Library/Application Support/QQBrowser3/ShaderCache/*	a	0	QQBrowser3	
+browsers	QQ Browser GR shader cache	~/Library/Application Support/QQBrowser3/GrShaderCache/*	a	0	QQBrowser3	
+browsers	QQ Browser Dawn cache	~/Library/Application Support/QQBrowser3/GraphiteDawnCache/*	a	0	QQBrowser3	
+browsers	QQ Browser component cache	~/Library/Application Support/QQBrowser3/component_crx_cache/*	a	0	QQBrowser3	
+browsers	QQ Browser crash reports	~/Library/Application Support/QQBrowser3/Crashpad/completed/*	a	0	QQBrowser3	
+browsers	BrowserOS HTTP cache	~/Library/Caches/BrowserOS/*/Cache/*	a	0	BrowserOS,BrowserOS Helper,@/BrowserOS.app/	
+browsers	BrowserOS code cache	~/Library/Caches/BrowserOS/*/Code Cache/*	a	0	BrowserOS,BrowserOS Helper,@/BrowserOS.app/	
+browsers	BrowserOS GPU cache	~/Library/Application Support/BrowserOS/*/GPUCache/*	a	0	BrowserOS,BrowserOS Helper,@/BrowserOS.app/	
+browsers	BrowserOS Dawn Graphite cache	~/Library/Application Support/BrowserOS/*/DawnGraphiteCache/*	a	0	BrowserOS,BrowserOS Helper,@/BrowserOS.app/	
+browsers	BrowserOS Dawn WebGPU cache	~/Library/Application Support/BrowserOS/*/DawnWebGPUCache/*	a	0	BrowserOS,BrowserOS Helper,@/BrowserOS.app/	
+browsers	BrowserOS shader cache	~/Library/Application Support/BrowserOS/ShaderCache/*	a	0	BrowserOS,BrowserOS Helper,@/BrowserOS.app/	
+browsers	BrowserOS GR shader cache	~/Library/Application Support/BrowserOS/GrShaderCache/*	a	0	BrowserOS,BrowserOS Helper,@/BrowserOS.app/	
+browsers	BrowserOS Dawn cache	~/Library/Application Support/BrowserOS/GraphiteDawnCache/*	a	0	BrowserOS,BrowserOS Helper,@/BrowserOS.app/	
+browsers	BrowserOS GPU persistent cache	~/Library/Application Support/BrowserOS/GPUPersistentCache/*	a	0	BrowserOS,BrowserOS Helper,@/BrowserOS.app/	
+browsers	BrowserOS component cache	~/Library/Application Support/BrowserOS/component_crx_cache/*	a	0	BrowserOS,BrowserOS Helper,@/BrowserOS.app/	
+browsers	BrowserOS crash reports	~/Library/Application Support/BrowserOS/Crashpad/completed/*	a	0	BrowserOS,BrowserOS Helper,@/BrowserOS.app/	
+office	Baidu Netdisk cache	~/Library/Caches/com.baidu.netdisk	a	0		
+office	Baidu Netdisk code cache	~/Library/Containers/com.baidu.netdisk/Data/Library/Application Support/baidunetdisk/Code Cache/js	a	0	BaiduNetdisk,@/BaiduNetdisk.app/Contents/	access
+office	Baidu Netdisk code cache	~/Library/Containers/com.baidu.netdisk/Data/Library/Application Support/baidunetdisk/Code Cache/wasm	a	0	BaiduNetdisk,@/BaiduNetdisk.app/Contents/	access
+office	Alibaba Cloud cache	~/Library/Caches/com.alibaba.teambitiondisk	a	0		
+office	Microsoft Word container cache	~/Library/Containers/com.microsoft.Word/Data/Library/Caches/*	a	0		
+office	Microsoft Word temp files	~/Library/Containers/com.microsoft.Word/Data/tmp/*	a	0		
+office	Microsoft Excel container cache	~/Library/Containers/com.microsoft.Excel/Data/Library/Caches/*	a	0		
+office	Microsoft Excel temp files	~/Library/Containers/com.microsoft.Excel/Data/tmp/*	a	0		
+office	Microsoft Outlook cache	~/Library/Caches/com.microsoft.Outlook/*	a	0		
+office	WPS Office cache	~/Library/Caches/com.kingsoft.wpsoffice.mac	a	0		
+office	Thunderbird cache	~/Library/Caches/org.mozilla.thunderbird/*	a	0		
+office	Apple Mail cache	~/Library/Caches/com.apple.mail/*	a	0		
+developer tools	npm cache directory	~/.npm/_cacache/*	a	0		
+developer tools	npm logs	~/.npm/_logs/*	a	0		
+developer tools	npm prebuilds	~/.npm/_prebuilds/*	a	0		
+developer tools	pnpm metadata cache	~/Library/Caches/pnpm/metadata*/*	a	0		
+developer tools	Corepack cache	~/.cache/node/corepack/*	a	0	#corepack,#pnpm,#pnpx,#yarn,#yarnpkg	
+developer tools	Orphaned bun cache	~/.bun/install/cache/*	a	0	bun,bunx	
+developer tools	tnpm cache directory	~/.tnpm/_cacache/*	a	0		
+developer tools	tnpm logs	~/.tnpm/_logs/*	a	0		
+developer tools	Yarn v1 cache	~/Library/Caches/Yarn/*	a	0		
+developer tools	pyenv cache	~/.pyenv/cache/*	a	0		
+developer tools	Poetry cache	~/.cache/poetry/*	a	0		
+developer tools	Poetry artifacts cache	~/Library/Caches/pypoetry/artifacts/*	a	0		
+developer tools	Poetry package cache	~/Library/Caches/pypoetry/cache/*	a	0		
+developer tools	PDM cache	~/Library/Caches/pdm/hashes/*	a	0		
+developer tools	PDM cache	~/Library/Caches/pdm/http/*	a	0		
+developer tools	PDM cache	~/Library/Caches/pdm/wheels/*	a	0		
+developer tools	PDM cache	~/Library/Caches/pdm/metadata/*	a	0		
+developer tools	uv cache	~/.cache/uv/*	a	0	uv,uvx	
+developer tools	Ruff cache	~/.cache/ruff/*	a	0		
+developer tools	MyPy cache	~/.cache/mypy/*	a	0		
+developer tools	Pytest cache	~/.pytest_cache/*	a	0		
+developer tools	PyInstaller binary cache	~/Library/Application Support/pyinstaller/bincache*	a	0	pyinstaller,@pyinstaller,@PyInstaller	hidden
+developer tools	mise cache	~/Library/Caches/mise/*	a	0	mise	
+developer tools	Rust cargo cache	~/.cargo/registry/cache/*	a	0	cargo,rustc,rustdoc,clippy-driver,cargo-nextest	
+developer tools	Rustup downloads cache	~/.rustup/downloads/*	a	0	rustup,rustup-init,cargo,rustc,rustdoc,rustfmt,cargo-clippy,clippy-driver	
+developer tools	rbenv download cache	~/.rbenv/cache/*	a	0		
+developer tools	gem spec cache	~/.gem/specs/*	a	0		
+developer tools	gem package cache	~/.gem/ruby/*/cache/*.gem	f	0		
+developer tools	Ruby Bundler cache	~/.bundle/cache/*	a	0		
+developer tools	CPAN build artifacts	~/.cpan/build/*	a	0		
+developer tools	Docker BuildX cache	~/.docker/buildx/cache/*	a	0		
+developer tools	Kubernetes cache	~/.kube/cache/discovery	a	0		
+developer tools	Kubernetes cache	~/.kube/cache/http	a	0		
+developer tools	Container storage temp	~/.local/share/containers/storage/tmp/*	a	0		
+developer tools	Google Cloud logs	~/.config/gcloud/logs/*	a	0		
+developer tools	Azure CLI logs	~/.azure/logs/*	a	0		
+developer tools	Oh My Zsh cache	~/.oh-my-zsh/cache/*	a	0		completions
+developer tools	pre-commit cache	~/.cache/pre-commit/*	a	0		
+developer tools	TypeScript cache	~/Library/Caches/typescript/*	a	0	Code,Code - Insiders,Cursor,Windsurf,VSCodium,Zed,Zed Preview,Trae,tsserver,typescript-language-server,vtsls,@tsserver,@typescript-language-server,@vtsls,@/Visual Studio Code.app/,@/Visual Studio Code - Insiders.app/,@/Cursor.app/,@/Windsurf.app/,@/VSCodium.app/,@/Zed.app/,@/Zed Preview.app/,@/Trae.app/	
+developer tools	TypeScript cache	~/.cache/typescript/*	a	0	Code,Code - Insiders,Cursor,Windsurf,VSCodium,Zed,Zed Preview,Trae,tsserver,typescript-language-server,vtsls,@tsserver,@typescript-language-server,@vtsls,@/Visual Studio Code.app/,@/Visual Studio Code - Insiders.app/,@/Cursor.app/,@/Windsurf.app/,@/VSCodium.app/,@/Zed.app/,@/Zed Preview.app/,@/Trae.app/	
+developer tools	Electron cache	~/.cache/electron/*	a	0		
+developer tools	node-gyp cache	~/.cache/node-gyp/*	a	0		
+developer tools	node-gyp build cache	~/.node-gyp/*	a	0		
+developer tools	Turbo cache	~/.turbo/cache/*	a	0		
+developer tools	Vite cache	~/.vite/cache/*	a	0		
+developer tools	Vite global cache	~/.cache/vite/*	a	0		
+developer tools	Webpack cache	~/.cache/webpack/*	a	0		
+developer tools	Parcel cache	~/.parcel-cache/*	a	0		
+developer tools	ESLint cache	~/.cache/eslint/*	a	0		
+developer tools	Prettier cache	~/.cache/prettier/*	a	0		
+developer tools	Xcode XCTestDevices test data	~/Library/Developer/XCTestDevices/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	booted+
+developer tools	iOS DeviceSupport	~/Library/Developer/Xcode/iOS DeviceSupport/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	newest2
+developer tools	iOS DeviceSupport symbol cache	~/Library/Developer/Xcode/iOS DeviceSupport/*/Symbols/System/Library/Caches/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	
+developer tools	iOS DeviceSupport logs	~/Library/Developer/Xcode/iOS DeviceSupport/*.log	f	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	
+developer tools	macOS DeviceSupport	~/Library/Developer/Xcode/macOS DeviceSupport/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	newest2
+developer tools	macOS DeviceSupport symbol cache	~/Library/Developer/Xcode/macOS DeviceSupport/*/Symbols/System/Library/Caches/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	
+developer tools	macOS DeviceSupport logs	~/Library/Developer/Xcode/macOS DeviceSupport/*.log	f	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	
+developer tools	watchOS DeviceSupport	~/Library/Developer/Xcode/watchOS DeviceSupport/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	newest2
+developer tools	watchOS DeviceSupport symbol cache	~/Library/Developer/Xcode/watchOS DeviceSupport/*/Symbols/System/Library/Caches/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	
+developer tools	watchOS DeviceSupport logs	~/Library/Developer/Xcode/watchOS DeviceSupport/*.log	f	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	
+developer tools	tvOS DeviceSupport	~/Library/Developer/Xcode/tvOS DeviceSupport/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	newest2
+developer tools	tvOS DeviceSupport symbol cache	~/Library/Developer/Xcode/tvOS DeviceSupport/*/Symbols/System/Library/Caches/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	
+developer tools	tvOS DeviceSupport logs	~/Library/Developer/Xcode/tvOS DeviceSupport/*.log	f	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	
+developer tools	visionOS DeviceSupport	~/Library/Developer/Xcode/visionOS DeviceSupport/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	newest2
+developer tools	visionOS DeviceSupport symbol cache	~/Library/Developer/Xcode/visionOS DeviceSupport/*/Symbols/System/Library/Caches/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	
+developer tools	visionOS DeviceSupport logs	~/Library/Developer/Xcode/visionOS DeviceSupport/*.log	f	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	
+developer tools	xrOS DeviceSupport	~/Library/Developer/Xcode/xrOS DeviceSupport/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	newest2
+developer tools	xrOS DeviceSupport symbol cache	~/Library/Developer/Xcode/xrOS DeviceSupport/*/Symbols/System/Library/Caches/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	
+developer tools	xrOS DeviceSupport logs	~/Library/Developer/Xcode/xrOS DeviceSupport/*.log	f	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	
+developer tools	Simulator runtime cache	~/Library/Developer/CoreSimulator/Profiles/Runtimes/*/Contents/Resources/RuntimeRoot/System/Library/Caches/*	a	0	Xcode,Simulator,xcodebuild,xctest,XCTRunner,simctl	booted
+developer tools	Android Studio cache	~/Library/Caches/Google/AndroidStudio*/*	a	0		
+developer tools	Android build cache	~/.android/build-cache/*	a	0		
+developer tools	Android SDK cache	~/.android/cache/*	a	0		
+developer tools	Xcode Interface Builder cache	~/Library/Developer/Xcode/UserData/IB Support/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,Simulator,simctl,@XCTest	
+developer tools	Swift package manager cache	~/.cache/swift-package-manager/*	a	0		
+developer tools	Swift package manager library cache	~/Library/Caches/org.swift.swiftpm/*	a	0		
+developer tools	Expo Go cache	~/.expo/expo-go/*	a	0		
+developer tools	Expo Android APK cache	~/.expo/android-apk-cache/*	a	0		
+developer tools	Expo iOS simulator app cache	~/.expo/ios-simulator-app-cache/*	a	0		
+developer tools	Expo native modules cache	~/.expo/native-modules-cache/*	a	0		
+developer tools	Expo schema cache	~/.expo/schema-cache/*	a	0		
+developer tools	Expo template cache	~/.expo/template-cache/*	a	0		
+developer tools	Expo versions cache	~/.expo/versions-cache/*	a	0		
+developer tools	Gradle build cache	~/.gradle/caches/build-cache-*/*	a	0	@GradleDaemon,@org.gradle.launcher.daemon	
+developer tools	Gradle notifications cache	~/.gradle/notifications/*	a	0	@GradleDaemon,@org.gradle.launcher.daemon	
+developer tools	Gradle daemon/workers	~/.gradle/daemon/*	a	0	@GradleDaemon,@org.gradle.launcher.daemon	
+developer tools	Gradle daemon/workers	~/.gradle/workers/*	a	0	@GradleDaemon,@org.gradle.launcher.daemon	
+developer tools	JetBrains IDE logs	~/Library/Logs/JetBrains/*	a	0		
+developer tools	Claude Code old version	~/.local/share/claude/versions/[0-9]*	a	0		agent
+developer tools	Cursor Agent old version	~/.local/share/cursor-agent/versions/[0-9]*	a	0		agent
+developer tools	Cursor Agent old version	~/Library/Application Support/Cursor/User/globalStorage/anysphere.cursor-agent-worker/agent-cli/.local/share/cursor-agent/versions/[0-9]*	a	0		agent
+developer tools	GitHub Copilot CLI old version	~/.copilot/pkg/universal/[0-9]*	a	0		agent
+developer tools	Claude Desktop bundled Claude Code old version	~/Library/Application Support/Claude/claude-code/[0-9]*	a	0	Claude,@/Claude.app/	desktop
+developer tools	Claude Desktop bundled Claude Code VM old version	~/Library/Application Support/Claude/claude-code-vm/[0-9]*	a	0	Claude,@/Claude.app/	desktop
+developer tools	Leaked browser profiles	@tmp/playwright_chromiumdev_profile-*	a	0		profile
+developer tools	Leaked browser profiles	@tmp/puppeteer_dev_chrome_profile-*	a	0		profile
+developer tools	Leaked browser profiles	@tmp/puppeteer_dev_firefox_profile-*	a	0		profile
+developer tools	Leaked browser profiles	@tmp/agent-browser-chrome-????????-????-????-????-????????????	a	0		profile
+developer tools	PHP Composer cache (legacy)	~/.composer/cache/*	a	0		
+developer tools	PHP Composer cache	~/Library/Caches/composer/*	a	0		
+developer tools	NuGet HTTP cache	~/.local/share/NuGet/http-cache/*	a	0	dotnet,msbuild,mono	
+developer tools	NuGet HTTP cache	~/.local/share/NuGet/v3-cache	a	0	dotnet,msbuild,mono	hidden
+developer tools	NuGet plugins cache	~/.local/share/NuGet/plugin-cache/*	a	0	dotnet,msbuild,mono	
+developer tools	NuGet plugins cache	~/.local/share/NuGet/plugins-cache	a	0	dotnet,msbuild,mono	hidden
+developer tools	Dart analysis cache	~/.dartServer/.analysis-driver/*	a	0	dart,dartvm,dartaotruntime,dart_aot_runtime,analysis_server,@analysis_server.dart.snapshot,@analysis_server_aot.dart.snapshot	hidden
+developer tools	Bazel cache	~/.cache/bazel/*	a	0		
+developer tools	Zig cache	~/.cache/zig/*	a	0		
+developer tools	Clang module cache	@cache/clang/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend,clang,clangd,swiftc,sourcekit-lsp,SourceKitService	hidden
+developer tools	Arduino staging cache	~/Library/Arduino15/staging/packages/*	a	0	Arduino IDE,Arduino,arduino-cli,@/Arduino IDE.app/,@/Arduino.app/	
+developer tools	Arduino staging cache	~/Library/Arduino15/staging/libraries/*	a	0	Arduino IDE,Arduino,arduino-cli,@/Arduino IDE.app/,@/Arduino.app/	
+developer tools	Terraform cache	~/.cache/terraform/*	a	0		
+developer tools	Grafana cache	~/.grafana/cache/*	a	0		
+developer tools	Jenkins workspace cache	~/.jenkins/workspace/*/target/*	a	0		
+developer tools	GitLab Runner cache	~/.cache/gitlab-runner/*	a	0		
+developer tools	GitHub Actions cache	~/.github/cache/*	a	0		
+developer tools	CircleCI cache	~/.circleci/cache/*	a	0		
+developer tools	SonarQube cache	~/.sonar/cache/*	a	0		
+developer tools	Sequel Ace cache	~/Library/Caches/com.sequel-ace.sequel-ace/*	a	0		
+developer tools	Sequel Pro cache	~/Library/Caches/com.eggerapps.Sequel-Pro/*	a	0		
+developer tools	Redis Desktop Manager cache	~/Library/Caches/redis-desktop-manager/*	a	0		
+developer tools	Postman cache	~/Library/Caches/com.postmanlabs.mac/*	a	0		
+developer tools	Postman partition caches	~/Library/Application Support/Postman/Partitions/*/Cache/*	a	0	Postman,Postman Helper,@/Postman.app/	hidden
+developer tools	Postman partition caches	~/Library/Application Support/Postman/Partitions/*/Code Cache/*	a	0	Postman,Postman Helper,@/Postman.app/	hidden
+developer tools	Insomnia cache	~/Library/Caches/com.konghq.insomnia/*	a	0		
+developer tools	TablePlus cache	~/Library/Caches/com.tinyapp.TablePlus/*	a	0		
+developer tools	Paw API cache	~/Library/Caches/com.getpaw.Paw/*	a	0		
+developer tools	Charles Proxy cache	~/Library/Caches/com.charlesproxy.charles/*	a	0		
+developer tools	Proxyman cache	~/Library/Caches/com.proxyman.NSProxy/*	a	0		
+developer tools	curl cache	~/.cache/curl/*	a	0		
+developer tools	wget cache	~/.cache/wget/*	a	0		
+developer tools	macOS curl cache	~/Library/Caches/curl/*	a	0		
+developer tools	macOS wget cache	~/Library/Caches/wget/*	a	0		
+developer tools	Unity cache	~/Library/Caches/com.unity3d.*/*	a	0		
+developer tools	MongoDB Compass cache	~/Library/Caches/com.mongodb.compass/*	a	0		
+developer tools	GitHub Desktop cache	~/Library/Caches/com.github.GitHubDesktop/*	a	0		
+developer tools	Sentry crash reports	~/Library/Caches/SentryCrash/*	a	0		
+developer tools	KSCrash reports	~/Library/Caches/KSCrash/*	a	0		
+developer tools	Crashlytics data	~/Library/Caches/com.crashlytics.data/*	a	0		
+developer tools	Antigravity cache	~/Library/Application Support/Antigravity/Cache/*	a	0	Antigravity,@/Antigravity.app/	
+developer tools	Antigravity cache	~/Library/Application Support/Antigravity/Code Cache/*	a	0	Antigravity,@/Antigravity.app/	
+developer tools	Antigravity cache	~/Library/Application Support/Antigravity/GPUCache/*	a	0	Antigravity,@/Antigravity.app/	
+developer tools	Antigravity cache	~/Library/Application Support/Antigravity/DawnGraphiteCache/*	a	0	Antigravity,@/Antigravity.app/	
+developer tools	Antigravity cache	~/Library/Application Support/Antigravity/DawnWebGPUCache/*	a	0	Antigravity,@/Antigravity.app/	
+developer tools	Antigravity browser cache	~/.gemini/antigravity-browser-profile/Default/Cache/*	a	0	Antigravity,gemini,@/Antigravity.app/,@antigravity-browser-profile	
+developer tools	Antigravity code cache	~/.gemini/antigravity-browser-profile/Default/Code Cache/*	a	0	Antigravity,gemini,@/Antigravity.app/,@antigravity-browser-profile	
+developer tools	Antigravity GPU cache	~/.gemini/antigravity-browser-profile/Default/GPUCache/*	a	0	Antigravity,gemini,@/Antigravity.app/,@antigravity-browser-profile	
+developer tools	Antigravity Dawn cache	~/.gemini/antigravity-browser-profile/Default/DawnGraphiteCache/*	a	0	Antigravity,gemini,@/Antigravity.app/,@antigravity-browser-profile	
+developer tools	Antigravity WebGPU cache	~/.gemini/antigravity-browser-profile/Default/DawnWebGPUCache/*	a	0	Antigravity,gemini,@/Antigravity.app/,@antigravity-browser-profile	
+developer tools	Antigravity Graphite cache	~/.gemini/antigravity-browser-profile/GraphiteDawnCache/*	a	0	Antigravity,gemini,@/Antigravity.app/,@antigravity-browser-profile	
+developer tools	Antigravity component cache	~/.gemini/antigravity-browser-profile/component_crx_cache/*	a	0	Antigravity,gemini,@/Antigravity.app/,@antigravity-browser-profile	
+developer tools	Antigravity extension cache	~/.gemini/antigravity-browser-profile/extensions_crx_cache/*	a	0	Antigravity,gemini,@/Antigravity.app/,@antigravity-browser-profile	
+developer tools	Antigravity Service Worker	~/.gemini/antigravity-browser-profile/Default/Service Worker/CacheStorage/*/*	a	0	Antigravity,gemini,@/Antigravity.app/,@antigravity-browser-profile	worker
+developer tools	Filo cache	~/Library/Application Support/Filo/production/Cache/*	a	0	Filo,@/Filo.app/	
+developer tools	Filo cache	~/Library/Application Support/Filo/production/Code Cache/*	a	0	Filo,@/Filo.app/	
+developer tools	Filo cache	~/Library/Application Support/Filo/production/GPUCache/*	a	0	Filo,@/Filo.app/	
+developer tools	Filo cache	~/Library/Application Support/Filo/production/DawnGraphiteCache/*	a	0	Filo,@/Filo.app/	
+developer tools	Filo cache	~/Library/Application Support/Filo/production/DawnWebGPUCache/*	a	0	Filo,@/Filo.app/	
+developer tools	Claude cache	~/Library/Application Support/Claude/Cache/*	a	0	Claude,@/Claude.app/	
+developer tools	Claude cache	~/Library/Application Support/Claude/Code Cache/*	a	0	Claude,@/Claude.app/	
+developer tools	Claude cache	~/Library/Application Support/Claude/GPUCache/*	a	0	Claude,@/Claude.app/	
+developer tools	Claude cache	~/Library/Application Support/Claude/DawnGraphiteCache/*	a	0	Claude,@/Claude.app/	
+developer tools	Claude cache	~/Library/Application Support/Claude/DawnWebGPUCache/*	a	0	Claude,@/Claude.app/	
+developer tools	Claude cache	~/Library/Application Support/Claude/sentry/*	a	0	Claude,@/Claude.app/	
+developer tools	Qoder cache	~/Library/Application Support/Qoder/Cache/*	a	0	Qoder,@/Qoder.app/	
+developer tools	Qoder cache	~/Library/Application Support/Qoder/CachedData/*	a	0	Qoder,@/Qoder.app/	
+developer tools	Qoder cache	~/Library/Application Support/Qoder/CachedExtensionVSIXs/*	a	0	Qoder,@/Qoder.app/	
+developer tools	Qoder cache	~/Library/Application Support/Qoder/Code Cache/*	a	0	Qoder,@/Qoder.app/	
+developer tools	Qoder cache	~/Library/Application Support/Qoder/GPUCache/*	a	0	Qoder,@/Qoder.app/	
+developer tools	Qoder cache	~/Library/Application Support/Qoder/DawnGraphiteCache/*	a	0	Qoder,@/Qoder.app/	
+developer tools	Qoder cache	~/Library/Application Support/Qoder/DawnWebGPUCache/*	a	0	Qoder,@/Qoder.app/	
+developer tools	Qoder cache	~/Library/Application Support/Qoder/logs/*	a	0	Qoder,@/Qoder.app/	
+developer tools	Prisma cache	~/.cache/prisma/*	a	0		
+developer tools	OpenCode cache	~/.cache/opencode/*	a	0		
+developer tools	Codex Desktop cache	~/Library/Caches/Codex/Default/Cache/*	a	0	Codex,ChatGPT,@/Codex.app/,@/ChatGPT.app/	
+developer tools	Codex Desktop cache	~/Library/Caches/Codex/Default/Code Cache/*	a	0	Codex,ChatGPT,@/Codex.app/,@/ChatGPT.app/	
+developer tools	Codex Desktop cache	~/Library/Caches/Codex/codex-browser-app/Cache/*	a	0	Codex,ChatGPT,@/Codex.app/,@/ChatGPT.app/	
+developer tools	Codex Desktop cache	~/Library/Caches/Codex/codex-browser-app/Code Cache/*	a	0	Codex,ChatGPT,@/Codex.app/,@/ChatGPT.app/	
+developer tools	Codex Desktop cache	~/Library/Caches/Codex/Default/Partitions/*/Cache/*	a	0	Codex,ChatGPT,@/Codex.app/,@/ChatGPT.app/	
+developer tools	Codex Desktop cache	~/Library/Caches/Codex/Default/Partitions/*/Code Cache/*	a	0	Codex,ChatGPT,@/Codex.app/,@/ChatGPT.app/	
+developer tools	T3 Code caches	~/Library/Application Support/t3code-v2/Partitions/t3code-preview-*/Cache/*	a	0	@/T3 Code	
+developer tools	T3 Code caches	~/Library/Application Support/t3code-v2/Partitions/t3code-preview-*/Code Cache/*	a	0	@/T3 Code	
+developer tools	T3 Code caches	~/Library/Application Support/T3 Code (Alpha)/Partitions/t3code-preview-*/Cache/*	a	0	@/T3 Code	
+developer tools	T3 Code caches	~/Library/Application Support/T3 Code (Alpha)/Partitions/t3code-preview-*/Code Cache/*	a	0	@/T3 Code	
+developer tools	Codex CLI runtimes	~/.cache/codex-runtimes/*	a	0	codex,Codex,ChatGPT,@/Codex.app/,@/ChatGPT.app/	runtime
+developer tools	Codex crash reports	~/Library/Application Support/Codex/Crashpad/pending/*	f	30	Codex,ChatGPT,@Application Support/Codex/Crashpad,@/Codex.app/,@/ChatGPT.app/	staged
+developer tools	Codex marketplace staging	~/.codex/.tmp/bundled-marketplaces/openai-bundled.staging-*	a	30	codex,Codex,ChatGPT,@/Codex.app/,@/ChatGPT.app/	staged
+developer tools	Codex marketplace staging	~/.codex/.tmp/bundled-marketplaces/marketplace-upgrade-*	a	30	codex,Codex,ChatGPT,@/Codex.app/,@/ChatGPT.app/	staged
+developer tools	Codex marketplace staging	~/.codex/.tmp/bundled-marketplaces/marketplace-add-*	a	30	codex,Codex,ChatGPT,@/Codex.app/,@/ChatGPT.app/	staged
+developer tools	Codex marketplace staging	~/.codex/.tmp/marketplaces/.staging/openai-bundled.staging-*	a	30	codex,Codex,ChatGPT,@/Codex.app/,@/ChatGPT.app/	staged
+developer tools	Codex marketplace staging	~/.codex/.tmp/marketplaces/.staging/marketplace-upgrade-*	a	30	codex,Codex,ChatGPT,@/Codex.app/,@/ChatGPT.app/	staged
+developer tools	Codex marketplace staging	~/.codex/.tmp/marketplaces/.staging/marketplace-add-*	a	30	codex,Codex,ChatGPT,@/Codex.app/,@/ChatGPT.app/	staged
+developer tools	Cursor Agent logs	~/.local/share/cursor-agent/**/*.log	f	7		
+developer tools	Cursor Agent worker logs	~/Library/Application Support/Cursor/User/globalStorage/anysphere.cursor-agent-worker/**/cursor-agent-worker-*.log	f	7		
+developer tools	Chrome DevTools MCP browser cache	~/.cache/chrome-devtools-mcp/chrome-profile/Default/Cache/*	a	0	@chrome-devtools-mcp	
+developer tools	Chrome DevTools MCP code cache	~/.cache/chrome-devtools-mcp/chrome-profile/Default/Code Cache/*	a	0	@chrome-devtools-mcp	
+developer tools	Chrome DevTools MCP GPU cache	~/.cache/chrome-devtools-mcp/chrome-profile/Default/GPUCache/*	a	0	@chrome-devtools-mcp	
+developer tools	Chrome DevTools MCP Dawn cache	~/.cache/chrome-devtools-mcp/chrome-profile/Default/DawnGraphiteCache/*	a	0	@chrome-devtools-mcp	
+developer tools	Chrome DevTools MCP WebGPU cache	~/.cache/chrome-devtools-mcp/chrome-profile/Default/DawnWebGPUCache/*	a	0	@chrome-devtools-mcp	
+developer tools	Chrome DevTools MCP Dawn cache	~/.cache/chrome-devtools-mcp/chrome-profile/Default/DawnCache/*	a	0	@chrome-devtools-mcp	
+developer tools	Chrome DevTools MCP shader cache	~/.cache/chrome-devtools-mcp/chrome-profile/Default/GrShaderCache/*	a	0	@chrome-devtools-mcp	
+developer tools	Chrome DevTools MCP Graphite cache	~/.cache/chrome-devtools-mcp/chrome-profile/Default/GraphiteDawnCache/*	a	0	@chrome-devtools-mcp	
+developer tools	Chrome DevTools MCP Graphite cache	~/.cache/chrome-devtools-mcp/chrome-profile/GraphiteDawnCache/*	a	0	@chrome-devtools-mcp	
+developer tools	Chrome DevTools MCP component cache	~/.cache/chrome-devtools-mcp/chrome-profile/component_crx_cache/*	a	0	@chrome-devtools-mcp	
+developer tools	Chrome DevTools MCP extension cache	~/.cache/chrome-devtools-mcp/chrome-profile/extensions_crx_cache/*	a	0	@chrome-devtools-mcp	
+developer tools	Chrome DevTools MCP Service Worker	~/.cache/chrome-devtools-mcp/chrome-profile/Default/Service Worker/CacheStorage/*/*	a	0	@chrome-devtools-mcp	worker
+developer tools	Playwright MCP cache	~/Library/Caches/ms-playwright-mcp/mcp-*/Default/Cache/*	a	0		
+developer tools	Playwright MCP cache	~/Library/Caches/ms-playwright-mcp/mcp-*/Default/Code Cache/*	a	0		
+developer tools	Playwright MCP cache	~/Library/Caches/ms-playwright-mcp/mcp-*/Default/GPUCache/*	a	0		
+developer tools	Playwright MCP cache	~/Library/Caches/ms-playwright-mcp/mcp-*/Default/DawnGraphiteCache/*	a	0		
+developer tools	Playwright MCP cache	~/Library/Caches/ms-playwright-mcp/mcp-*/Default/DawnWebGPUCache/*	a	0		
+developer tools	Wondershare installer payload	~/Library/Application Support/com.wondershare.Installer/*	a	0		
+developer tools	Hex cache	~/.hex/cache/*	a	0		
+developer tools	Opam cache	~/.opam/download-cache/*	a	0		
+developer tools	Simulator cache	~/Library/Developer/CoreSimulator/Caches/*	a	0	Xcode,Simulator,xcodebuild,xctest,XCTRunner,simctl	booted
+developer tools	Simulator temp files	~/Library/Developer/CoreSimulator/Devices/*/data/tmp/*	a	0	Xcode,Simulator,xcodebuild,xctest,XCTRunner,simctl	booted
+developer tools	Simulator device data	~/Library/Developer/CoreSimulator/Devices/*/data/private/var/MobileAsset/AssetsV2	a	0	Xcode,Simulator,xcodebuild,xctest,XCTRunner,simctl	device
+developer tools	Simulator device data	~/Library/Developer/CoreSimulator/Devices/*/data/var/db/diagnostics	a	0	Xcode,Simulator,xcodebuild,xctest,XCTRunner,simctl	device
+developer tools	Simulator device data	~/Library/Developer/CoreSimulator/Devices/*/data/var/db/uuidtext	a	0	Xcode,Simulator,xcodebuild,xctest,XCTRunner,simctl	device
+developer tools	Simulator device data	~/Library/Developer/CoreSimulator/Devices/*/data/Library/Caches	a	0	Xcode,Simulator,xcodebuild,xctest,XCTRunner,simctl	device
+developer tools	Simulator device data	~/Library/Developer/CoreSimulator/Devices/*/data/Library/Application Support/PRBPosterExtensionDataStore	a	0	Xcode,Simulator,xcodebuild,xctest,XCTRunner,simctl	device
+developer tools	CoreSimulator logs	~/Library/Logs/CoreSimulator/*	a	0	Xcode,Simulator,xcodebuild,xctest,XCTRunner,simctl	booted
+developer tools	Xcode cache	~/Library/Caches/com.apple.dt.Xcode/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend	
+developer tools	Xcode build products	~/Library/Developer/Xcode/Products/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend	
+developer tools	Xcode DerivedData	~/Library/Developer/Xcode/DerivedData/*	a	0	Xcode,xcodebuild,xctest,XCTRunner,XCBBuildService,swift-frontend	folders
+developer tools	Instruments unsaved traces	@tmp/instruments*.ktrace	f	1	Instruments,@/Instruments.app/	trace
+developer tools	VS Code cache	~/Library/Application Support/Code/logs/*	a	0	Visual Studio Code,@/Visual Studio Code.app/	
+developer tools	VS Code cache	~/Library/Application Support/Code/Cache/*	a	0	Visual Studio Code,@/Visual Studio Code.app/	
+developer tools	VS Code cache	~/Library/Application Support/Code/CachedExtensionVSIXs/*	a	0	Visual Studio Code,@/Visual Studio Code.app/	
+developer tools	VS Code cache	~/Library/Application Support/Code/CachedData/*	a	0	Visual Studio Code,@/Visual Studio Code.app/	
+developer tools	VS Code cache	~/Library/Application Support/Code/WebStorage/*/CacheStorage/*	a	0	Visual Studio Code,@/Visual Studio Code.app/	
+developer tools	Sublime Text cache	~/Library/Caches/com.sublimetext.*/*	a	0		
+developer tools	Zed cache	~/Library/Caches/Zed/*	a	0		
+developer tools	Zed npm cache	~/Library/Application Support/Zed/node/cache/*	a	0	Zed,@/Zed.app/	
+developer tools	Zed npm cache	~/Library/Application Support/Zed/node/node-v*/cache/*	a	0	Zed,@/Zed.app/	
+developer tools	Zed logs	~/Library/Logs/Zed/*	a	0		
+developer tools	Obsolete VS Code extension	~/.vscode/extensions/*	a	0		obsolete
+developer tools	Obsolete VS Code Insiders extension	~/.vscode-insiders/extensions/*	a	0		obsolete
+developer tools	Obsolete Cursor extension	~/.cursor/extensions/*	a	0		obsolete
+developer tools	CodeBuddy Extension cache	~/Library/Application Support/CodeBuddyExtension/Cache/*	a	0	CodeBuddy,CodeBuddy CN,WorkBuddy,@/CodeBuddy.app/,@/CodeBuddy CN.app/,@/WorkBuddy.app/	
+developer tools	CodeBuddy Extension logs	~/Library/Application Support/CodeBuddyExtension/logs/*	a	0	CodeBuddy,CodeBuddy CN,WorkBuddy,@/CodeBuddy.app/,@/CodeBuddy CN.app/,@/WorkBuddy.app/	
+developer tools	CodeBuddy CN cache	~/Library/Application Support/CodeBuddy CN/Cache/*	a	0	CodeBuddy CN,@/CodeBuddy CN.app/	
+developer tools	CodeBuddy CN cache	~/Library/Application Support/CodeBuddy CN/CachedData/*	a	0	CodeBuddy CN,@/CodeBuddy CN.app/	
+developer tools	CodeBuddy CN cache	~/Library/Application Support/CodeBuddy CN/CachedExtensionVSIXs/*	a	0	CodeBuddy CN,@/CodeBuddy CN.app/	
+developer tools	CodeBuddy CN cache	~/Library/Application Support/CodeBuddy CN/Code Cache/*	a	0	CodeBuddy CN,@/CodeBuddy CN.app/	
+developer tools	CodeBuddy CN cache	~/Library/Application Support/CodeBuddy CN/GPUCache/*	a	0	CodeBuddy CN,@/CodeBuddy CN.app/	
+developer tools	CodeBuddy CN cache	~/Library/Application Support/CodeBuddy CN/DawnGraphiteCache/*	a	0	CodeBuddy CN,@/CodeBuddy CN.app/	
+developer tools	CodeBuddy CN cache	~/Library/Application Support/CodeBuddy CN/DawnWebGPUCache/*	a	0	CodeBuddy CN,@/CodeBuddy CN.app/	
+developer tools	CodeBuddy CN cache	~/Library/Application Support/CodeBuddy CN/logs/*	a	0	CodeBuddy CN,@/CodeBuddy CN.app/	
+developer tools	Cursor cache	~/Library/Application Support/Cursor/Cache/*	a	0	Cursor,@/Cursor.app/	
+developer tools	Cursor cache	~/Library/Application Support/Cursor/CachedData/*	a	0	Cursor,@/Cursor.app/	
+developer tools	Cursor cache	~/Library/Application Support/Cursor/CachedExtensionVSIXs/*	a	0	Cursor,@/Cursor.app/	
+developer tools	Cursor cache	~/Library/Application Support/Cursor/Code Cache/*	a	0	Cursor,@/Cursor.app/	
+developer tools	Cursor cache	~/Library/Application Support/Cursor/GPUCache/*	a	0	Cursor,@/Cursor.app/	
+developer tools	Cursor cache	~/Library/Application Support/Cursor/DawnGraphiteCache/*	a	0	Cursor,@/Cursor.app/	
+developer tools	Cursor cache	~/Library/Application Support/Cursor/DawnWebGPUCache/*	a	0	Cursor,@/Cursor.app/	
+developer tools	Cursor cache	~/Library/Application Support/Cursor/logs/*	a	0	Cursor,@/Cursor.app/	
+developer tools	Cursor cache	~/Library/Application Support/Cursor/WebStorage/*/CacheStorage/*	a	0	Cursor,@/Cursor.app/	
+developer tools	Homebrew cache	~/Library/Caches/Homebrew/downloads/*	a	0		
+developer tools	Homebrew service logs	@brew/var/log/*.log	f	7		idle
+developer tools	Homebrew service logs	@brew/var/log/*/*.log	f	7		idle
+developer tools	Homebrew service logs	@brew/var/log/*.log.[0-9]*	f	7		idle
+developer tools	Homebrew service logs	@brew/var/log/*/*.log.[0-9]*	f	7		idle
+developer tools	Homebrew service logs	@brew/var/log/*.log.gz	f	7		idle
+developer tools	Homebrew service logs	@brew/var/log/*/*.log.gz	f	7		idle
+developer tools	Homebrew service logs	@brew/var/log/*.log.[0-9]*.gz	f	7		idle
+developer tools	Homebrew service logs	@brew/var/log/*/*.log.[0-9]*.gz	f	7		idle
+apps	Discord cache	~/Library/Application Support/discord/Cache/*	a	0	Discord,@/Discord.app/	
+apps	Legcord cache	~/Library/Application Support/legcord/Cache/*	a	0	Legcord,@/Legcord.app/	
+apps	Vesktop cache	~/Library/Application Support/vesktop/sessionData/Cache/*	a	0	Vesktop,@/Vesktop.app/	
+apps	Vesktop cache	~/Library/Application Support/vesktop/sessionData/Code Cache/*	a	0	Vesktop,@/Vesktop.app/	
+apps	Slack cache	~/Library/Application Support/Slack/Cache/*	a	0	Slack,@/Slack.app/	
+apps	Zoom cache	~/Library/Caches/us.zoom.xos/*	a	0		
+apps	WeChat cache	~/Library/Caches/com.tencent.xinWeChat/*	a	0		
+apps	Telegram cache	~/Library/Caches/ru.keepcoder.Telegram/*	a	0		
+apps	Microsoft Teams cache	~/Library/Caches/com.microsoft.teams2/*	a	0		
+apps	WhatsApp cache	~/Library/Caches/net.whatsapp.WhatsApp/*	a	0		
+apps	Skype cache	~/Library/Caches/com.skype.skype/*	a	0		
+apps	Tencent Meeting cache	~/Library/Caches/com.tencent.meeting/*	a	0		
+apps	WeCom cache	~/Library/Caches/com.tencent.WeWorkMac/*	a	0		
+apps	QQ cache	~/Library/Caches/com.tencent.qq/*	a	0		
+apps	Feishu cache	~/Library/Caches/com.feishu.*/*	a	0		family
+apps	Feishu cache	~/Library/Caches/LarkShell/*	a	0	Feishu,Lark,@/Feishu.app/,@/Lark.app/	family
+apps	Feishu cache	~/Library/Containers/com.bytedance.macos.feishu/Data/Library/Caches/*	a	0	Feishu,Lark,@/Feishu.app/,@/Lark.app/	family
+apps	Feishu Service Worker	~/Library/Application Support/LarkShell/aha/users/*/profile_explorer/Service Worker/CacheStorage/*/*	a	0	Feishu,Lark,@/Feishu.app/,@/Lark.app/	worker
+apps	Lark Service Worker	~/Library/Application Support/LarkInternational/aha/users/*/profile_explorer/Service Worker/CacheStorage/*/*	a	0	Feishu,Lark,@/Feishu.app/,@/Lark.app/	worker
+apps	Feishu Service Worker	~/Library/Containers/com.bytedance.macos.feishu/Data/Library/Application Support/LarkShell/aha/users/*/profile_explorer/Service Worker/CacheStorage/*/*	a	0	Feishu,Lark,@/Feishu.app/,@/Lark.app/	worker
+apps	Feishu Service Worker	~/Library/Application Support/LarkShell/iron/users/*/profile_main/Service Worker/CacheStorage/*/*	a	0	Feishu,Lark,@/Feishu.app/,@/Lark.app/	worker
+apps	Lark Service Worker	~/Library/Application Support/LarkInternational/iron/users/*/profile_main/Service Worker/CacheStorage/*/*	a	0	Feishu,Lark,@/Feishu.app/,@/Lark.app/	worker
+apps	Feishu Service Worker	~/Library/Containers/com.bytedance.macos.feishu/Data/Library/Application Support/LarkShell/iron/users/*/profile_main/Service Worker/CacheStorage/*/*	a	0	Feishu,Lark,@/Feishu.app/,@/Lark.app/	worker
+apps	Notion Service Worker	~/Library/Application Support/Notion/Partitions/*/Service Worker/CacheStorage/*/*	a	0	Notion,@/Notion.app/	worker
+apps	Notion web cache	~/Library/Application Support/Notion/Partitions/*/Cache/*	a	0	Notion,@/Notion.app/	
+apps	Notion web cache	~/Library/Application Support/Notion/Partitions/*/Code Cache/*	a	0	Notion,@/Notion.app/	
+apps	Microsoft Teams legacy cache	~/Library/Application Support/Microsoft/Teams/Cache/*	a	0	Microsoft Teams,@/Microsoft Teams.app/	
+apps	Microsoft Teams legacy cache	~/Library/Application Support/Microsoft/Teams/Application Cache/*	a	0	Microsoft Teams,@/Microsoft Teams.app/	
+apps	Microsoft Teams legacy cache	~/Library/Application Support/Microsoft/Teams/Code Cache/*	a	0	Microsoft Teams,@/Microsoft Teams.app/	
+apps	Microsoft Teams legacy cache	~/Library/Application Support/Microsoft/Teams/GPUCache/*	a	0	Microsoft Teams,@/Microsoft Teams.app/	
+apps	Microsoft Teams legacy cache	~/Library/Application Support/Microsoft/Teams/logs/*	a	0	Microsoft Teams,@/Microsoft Teams.app/	
+apps	Microsoft Teams legacy cache	~/Library/Application Support/Microsoft/Teams/tmp/*	a	0	Microsoft Teams,@/Microsoft Teams.app/	
+apps	WeChat logs	~/Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/log/*	a	0	WeChat,WeChatAppEx,@/WeChat.app/Contents/MacOS/	family
+apps	WeChat mini program cache	~/Library/Containers/com.tencent.xinWeChat/Data/.wxapplet/WMPF/*	a	0	WeChat,WeChatAppEx,@/WeChat.app/Contents/MacOS/	family
+apps	WeChat web cache	~/Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/radium/web/profiles/*/Cache/*	a	0	WeChat,WeChatAppEx,@/WeChat.app/Contents/MacOS/	family
+apps	WeChat service worker cache	~/Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/radium/web/profiles/*/Service Worker/CacheStorage/*	a	0	WeChat,WeChatAppEx,@/WeChat.app/Contents/MacOS/	family
+apps	WeCom logs	~/Library/Containers/com.tencent.WeWorkMac/Data/Library/Application Support/WXWork/Log/*	a	0	企业微信,WeCom,WXWork,WeComAgent,@/企业微信.app/Contents/MacOS/,@/WeCom.app/Contents/MacOS/,@/WeComAgent.app/Contents/MacOS/,@/Contents/MacOS/wecom-agent	family
+apps	WeCom service worker cache	~/Library/Containers/com.tencent.WeWorkMac/Data/Documents/cefcache/*/Service Worker/CacheStorage/*	a	0	企业微信,WeCom,WXWork,WeComAgent,@/企业微信.app/Contents/MacOS/,@/WeCom.app/Contents/MacOS/,@/WeComAgent.app/Contents/MacOS/,@/Contents/MacOS/wecom-agent	family
+apps	WeCom web cache	~/Library/Containers/com.tencent.WeWorkMac/Data/Documents/cefcache/*/Cache/*	a	0	企业微信,WeCom,WXWork,WeComAgent,@/企业微信.app/Contents/MacOS/,@/WeCom.app/Contents/MacOS/,@/WeComAgent.app/Contents/MacOS/,@/Contents/MacOS/wecom-agent	family
+apps	WeCom code cache	~/Library/Containers/com.tencent.WeWorkMac/Data/Documents/cefcache/*/Code Cache/*	a	0	企业微信,WeCom,WXWork,WeComAgent,@/企业微信.app/Contents/MacOS/,@/WeCom.app/Contents/MacOS/,@/WeComAgent.app/Contents/MacOS/,@/Contents/MacOS/wecom-agent	family
+apps	WeCom GPU cache	~/Library/Containers/com.tencent.WeWorkMac/Data/Documents/cefcache/*/GPUCache/*	a	0	企业微信,WeCom,WXWork,WeComAgent,@/企业微信.app/Contents/MacOS/,@/WeCom.app/Contents/MacOS/,@/WeComAgent.app/Contents/MacOS/,@/Contents/MacOS/wecom-agent	family
+apps	DingTalk iDingTalk cache	~/Library/Caches/dd.work.exclusive4aliding/*	a	0		
+apps	AliLang security component	~/Library/Caches/com.alibaba.AliLang.osx/*	a	0		
+apps	DingTalk logs	~/Library/Application Support/iDingTalk/log/*	a	0		
+apps	DingTalk holmes logs	~/Library/Application Support/iDingTalk/holmeslogs/*	a	0		
+apps	ChatGPT cache	~/Library/Caches/com.openai.chat/*	a	0		
+apps	Claude desktop cache	~/Library/Caches/com.anthropic.claudefordesktop/*	a	0		
+apps	Claude logs	~/Library/Logs/Claude/*	a	0		
+apps	LM Studio cache	~/Library/Caches/com.lmstudio.lmstudio/*	a	0		
+apps	Sketch cache	~/Library/Caches/com.bohemiancoding.sketch3/*	a	0		
+apps	Sketch app cache	~/Library/Application Support/com.bohemiancoding.sketch3/cache/*	a	0		
+apps	Adobe cache	~/Library/Caches/Adobe/*	a	0	@/Applications/Adobe 	
+apps	Adobe app caches	~/Library/Caches/com.adobe.*/*	a	0	@/Applications/Adobe 	
+apps	Figma cache	~/Library/Caches/com.figma.Desktop/*	a	0	Figma,@/Figma.app/	
+apps	Figma cache	~/Library/Caches/com.figma.agent/*	a	0	Figma,@/Figma.app/	
+apps	Figma cache	~/Library/Application Support/Figma/DesktopProfile/*/Cache/*	a	0	Figma,@/Figma.app/	
+apps	Figma cache	~/Library/Application Support/Figma/DesktopProfile/*/Code Cache/*	a	0	Figma,@/Figma.app/	
+apps	Figma cache	~/Library/Application Support/Figma/DesktopProfile/*/GPUCache/*	a	0	Figma,@/Figma.app/	
+apps	Figma cache	~/Library/Application Support/Figma/DesktopProfile/*/DawnGraphiteCache/*	a	0	Figma,@/Figma.app/	
+apps	Figma cache	~/Library/Application Support/Figma/DesktopProfile/*/DawnWebGPUCache/*	a	0	Figma,@/Figma.app/	
+apps	Adobe media cache files	~/Library/Application Support/Adobe/Common/Media Cache Files/*	a	0	@/Adobe Premiere,@/Adobe After Effects,@/Adobe Media Encoder,@/Adobe Audition,@/Adobe Prelude,@/Adobe Character Animator	
+apps	ScreenFlow cache	~/Library/Caches/net.telestream.screenflow10/*	a	0		
+apps	Final Cut Pro cache	~/Library/Caches/com.apple.FinalCut/*	a	0		
+apps	DaVinci Resolve cache	~/Library/Caches/com.blackmagic-design.DaVinciResolve/*	a	0		
+apps	DaVinci Resolve CacheClip	~/Movies/CacheClip/*	a	0		
+apps	Premiere Pro cache	~/Library/Caches/com.adobe.PremierePro.*/*	a	0		
+apps	JianyingPro generated cache	~/Movies/JianyingPro/User Data/Cache/recognize	a	0	VideoFusion-macOS,@/VideoFusion-macOS.app/Contents/MacOS/VideoFusion-macOS	folders
+apps	JianyingPro generated cache	~/Movies/JianyingPro/User Data/Cache/frameThumbnail	a	0	VideoFusion-macOS,@/VideoFusion-macOS.app/Contents/MacOS/VideoFusion-macOS	folders
+apps	JianyingPro generated cache	~/Movies/JianyingPro/User Data/Cache/audioWave	a	0	VideoFusion-macOS,@/VideoFusion-macOS.app/Contents/MacOS/VideoFusion-macOS	folders
+apps	JianyingPro generated cache	~/Movies/JianyingPro/User Data/Cache/AlgorithmCache	a	0	VideoFusion-macOS,@/VideoFusion-macOS.app/Contents/MacOS/VideoFusion-macOS	folders
+apps	JianyingPro generated cache	~/Movies/JianyingPro/User Data/Cache/ILASDKDB	a	0	VideoFusion-macOS,@/VideoFusion-macOS.app/Contents/MacOS/VideoFusion-macOS	folders
+apps	JianyingPro generated cache	~/Movies/JianyingPro/User Data/Cache/ttsTemp	a	0	VideoFusion-macOS,@/VideoFusion-macOS.app/Contents/MacOS/VideoFusion-macOS	folders
+apps	JianyingPro generated cache	~/Movies/JianyingPro/User Data/Cache/tmp	a	0	VideoFusion-macOS,@/VideoFusion-macOS.app/Contents/MacOS/VideoFusion-macOS	folders
+apps	Blender cache	~/Library/Caches/org.blenderfoundation.blender/*	a	0		
+apps	Cinema 4D cache	~/Library/Caches/com.maxon.cinema4d/*	a	0		
+apps	Autodesk cache	~/Library/Caches/com.autodesk.*/*	a	0	AcCoreConsole,ADPClientService,streamer,Fusion Client Downloader,Fusion 360 Client Downloader,@/AcCoreConsole,@/ADPClientService,@/streamer,@com.autodesk.,@Autodesk Fusion,@Fusion 360,@Fusion360,@autodesk	
+apps	SketchUp cache	~/Library/Caches/com.sketchup.*/*	a	0		
+apps	MiaoYan cache	~/Library/Caches/com.tw93.MiaoYan/*	a	0		
+apps	Klee cache	~/Library/Caches/com.klee.desktop/*	a	0		
+apps	Klee desktop cache	~/Library/Caches/klee_desktop/*	a	0		
+apps	Ora browser cache	~/Library/Caches/com.orabrowser.app/*	a	0		
+apps	Filo cache	~/Library/Caches/com.filo.client/*	a	0		
+apps	Flomo cache	~/Library/Caches/com.flomoapp.mac/*	a	0		
+apps	Quark video cache	~/Library/Application Support/Quark/Cache/videoCache/*	a	0		
+apps	NetNewsWire cache	~/Library/Containers/com.ranchero.NetNewsWire-Evergreen/Data/Library/Caches/*	a	0		
+apps	MindNode cache	~/Library/Containers/com.ideasoncanvas.mindnode/Data/Library/Caches/*	a	0		
+apps	Kaku cache	~/.cache/kaku/*	a	0		
+apps	Spacedrive thumbnail cache	~/Library/Application Support/spacedrive/thumbnails/*	a	0		
+apps	Folo cache	~/Library/Containers/is.follow/Data/Library/Application Support/Folo/Cache/Cache_Data/*	a	0		
+apps	Futu update downloads	~/Library/Containers/cn.futu.niuniu.nx/Data/Library/Application Support/LiveUpdate/mac_qtnn/*	a	0	FTNN,@/Contents/MacOS/FTNN	
+apps	Podcasts streamed media	~/Library/Containers/com.apple.podcasts/Data/tmp/StreamedMedia	a	0		
+apps	Podcasts artwork cache	~/Library/Containers/com.apple.podcasts/Data/tmp/*.heic	f	0		
+apps	Podcasts image cache	~/Library/Containers/com.apple.podcasts/Data/tmp/*.img	f	0		
+apps	Podcasts download temp	~/Library/Containers/com.apple.podcasts/Data/tmp/*CFNetworkDownload*.tmp	f	0		
+apps	Apple TV cache	~/Library/Caches/com.apple.TV/*	a	0		
+apps	QQ Music cache	~/Library/Caches/com.tencent.QQMusic/*	a	0		
+apps	QQ Music Mac cache	~/Library/Caches/com.tencent.QQMusicMac/*	a	0		
+apps	QQ Music streaming cache	~/Library/Containers/com.tencent.QQMusicMac/Data/Library/Application Support/QQMusicMac/iRRCache/*	a	0		
+apps	QQ Music logs	~/Library/Containers/com.tencent.QQMusicMac/Data/Library/Application Support/QQMusicMac/iLog/*	a	0		
+apps	QQ Music cache	~/Library/Containers/com.tencent.QQMusicMac/Data/Library/Application Support/QQMusicMac/iCache/*	a	0		
+apps	QQ Music temp files	~/Library/Containers/com.tencent.QQMusicMac/Data/Library/Application Support/QQMusicMac/iTemp/*	a	0		
+apps	QQ Music container cache	~/Library/Containers/com.tencent.QQMusicMac/Data/Library/Caches/*	a	0		
+apps	Kugou Music cache	~/Library/Caches/com.kugou.mac/*	a	0		
+apps	Kuwo Music cache	~/Library/Caches/com.kuwo.mac/*	a	0		
+apps	iQIYI cache	~/Library/Caches/com.iqiyi.player	a	0		
+apps	Tencent Video cache	~/Library/Caches/com.tencent.tenvideo	a	0		
+apps	Tencent Video old installer	~/Library/Containers/com.tencent.tenvideo/Data/Library/Application Support/Upgrade/*	a	0		
+apps	Tencent Video native cache	~/Library/Containers/com.tencent.tenvideo/Data/Library/Application Support/VideoNative/*	a	0		
+apps	Tencent Video document cache	~/Library/Containers/com.tencent.tenvideo/Data/Library/Application Support/documentCache/*	a	0		
+apps	Bilibili cache	~/Library/Caches/tv.danmaku.bili/*	a	0		
+apps	Douyu cache	~/Library/Caches/com.douyu.*/*	a	0		
+apps	Huya cache	~/Library/Caches/com.huya.*/*	a	0		
+apps	SenPlayer video cache	~/Library/Containers/com.wuziqi.SenPlayer/Data/tmp/videoCache/*	a	0		
+apps	Stremio cache	~/Library/Caches/smart.stremio*/*	a	0		
+apps	Stremio server cache	~/Library/Application Support/stremio/stremio-server/stremio-cache/*	a	0		
+apps	Aria2 cache	~/Library/Caches/net.xmac.aria2gui	a	0		
+apps	Transmission cache	~/Library/Caches/org.m0k.transmission	a	0		
+apps	qBittorrent cache	~/Library/Caches/com.qbittorrent.qBittorrent	a	0		
+apps	Downie cache	~/Library/Caches/com.downie.Downie-*	a	0		
+apps	Folx cache	~/Library/Caches/com.folx.*/*	a	0		
+apps	Pacifist cache	~/Library/Caches/com.charlessoft.pacifist/*	a	0		
+apps	Steam cache	~/Library/Caches/com.valvesoftware.steam/*	a	0		
+apps	Steam web cache	~/Library/Application Support/Steam/htmlcache/*	a	0		
+apps	Steam app cache	~/Library/Application Support/Steam/appcache/*	a	0		
+apps	Steam depot cache	~/Library/Application Support/Steam/depotcache/*	a	0		
+apps	Steam shader cache	~/Library/Application Support/Steam/steamapps/shadercache/*	a	0		
+apps	Steam logs	~/Library/Application Support/Steam/logs/*	a	0		
+apps	Epic Games cache	~/Library/Caches/com.epicgames.EpicGamesLauncher/*	a	0		
+apps	Battle.net cache	~/Library/Caches/com.blizzard.Battle.net/*	a	0		
+apps	Battle.net app cache	~/Library/Application Support/Battle.net/Cache/*	a	0		
+apps	EA Origin cache	~/Library/Caches/com.ea.*/*	a	0		
+apps	GOG Galaxy cache	~/Library/Caches/com.gog.galaxy/*	a	0		
+apps	Riot Games cache	~/Library/Caches/com.riotgames.*/*	a	0		
+apps	Minecraft logs	~/Library/Application Support/minecraft/logs/*	a	0		
+apps	Minecraft crash reports	~/Library/Application Support/minecraft/crash-reports/*	a	0		
+apps	Minecraft web cache	~/Library/Application Support/minecraft/webcache/*	a	0		
+apps	Minecraft web cache 2	~/Library/Application Support/minecraft/webcache2/*	a	0		
+apps	Lunar Client game cache	~/.lunarclient/game-cache/*	a	0		
+apps	Lunar Client launcher cache	~/.lunarclient/launcher-cache/*	a	0		
+apps	Lunar Client logs	~/.lunarclient/logs/*	a	0		
+apps	Lunar Client offline logs	~/.lunarclient/offline/*/logs/*	a	0		
+apps	Lunar Client offline file logs	~/.lunarclient/offline/files/*/logs/*	a	0		
+apps	PCSX2 cache	~/Library/Caches/net.pcsx2.PCSX2/*	a	0		
+apps	PCSX2 shader cache	~/Library/Application Support/PCSX2/cache/*	a	0		
+apps	PCSX2 logs	~/Library/Logs/PCSX2/*	a	0		needs PCSX2
+apps	RPCS3 cache	~/Library/Caches/net.rpcs3.rpcs3/*	a	0		needs rpcs3
+apps	RPCS3 logs	~/Library/Application Support/rpcs3/logs/*	a	0		
+apps	Youdao Dictionary cache	~/Library/Caches/com.youdao.YoudaoDict	a	0		
+apps	Eudict cache	~/Library/Caches/com.eudic.*	a	0		
+apps	Bob Translation cache	~/Library/Caches/com.bob-build.Bob	a	0		
+apps	Zsh completion cache	~/.zcompdump*	a	0		
+apps	less history	~/.lesshst	f	0		
+apps	Vim temporary files	~/.viminfo.tmp	f	0		
+apps	Cacher logs	~/.cacher/logs/*	a	0		
+apps	Kite logs	~/.kite/logs/*	a	0		
+apps	Warp cache	~/Library/Caches/dev.warp.Warp-Stable/*	a	0		
+apps	Warp log	~/Library/Logs/warp.log	f	0		
+apps	Warp Sentry crash reports	~/Library/Caches/SentryCrash/Warp/*	a	0		
+apps	Ghostty cache	~/Library/Caches/com.mitchellh.ghostty/*	a	0		
+apps	Input Source Pro cache	~/Library/Caches/com.runjuu.Input-Source-Pro/*	a	0		
+apps	WakaTime cache	~/Library/Caches/macos-wakatime.WakaTime/*	a	0		
+apps	WeType image cache	~/Library/Application Support/WeType/com.onevcat.Kingfisher.ImageCache.WeType/*	a	0		
+apps	WeType dict update cache	~/Library/Application Support/WeType/DictUpdate/*	a	0		
+apps	mihomo-party cache	~/Library/Application Support/mihomo-party/Cache/*	a	0	mihomo-party,@/mihomo-party.app/	
+apps	mihomo-party cache	~/Library/Application Support/mihomo-party/Code Cache/*	a	0	mihomo-party,@/mihomo-party.app/	
+apps	mihomo-party cache	~/Library/Application Support/mihomo-party/GPUCache/*	a	0	mihomo-party,@/mihomo-party.app/	
+apps	mihomo-party cache	~/Library/Application Support/mihomo-party/DawnGraphiteCache/*	a	0	mihomo-party,@/mihomo-party.app/	
+apps	mihomo-party cache	~/Library/Application Support/mihomo-party/DawnWebGPUCache/*	a	0	mihomo-party,@/mihomo-party.app/	
+apps	mihomo-party cache	~/Library/Application Support/mihomo-party/logs/*	a	0	mihomo-party,@/mihomo-party.app/	
+apps	Stash cache	~/Library/Caches/ws.stash.app.mac/*	a	0		
+apps	Notion cache	~/Library/Caches/notion.id/*	a	0		
+apps	Obsidian cache	~/Library/Caches/md.obsidian/*	a	0		
+apps	Obsidian Service Worker	~/Library/Application Support/obsidian/Service Worker/CacheStorage/*/*	a	0	Obsidian,@/Obsidian.app/	worker
+apps	Obsidian web cache	~/Library/Application Support/obsidian/Cache/*	a	0	Obsidian,@/Obsidian.app/	
+apps	Obsidian web cache	~/Library/Application Support/obsidian/Code Cache/*	a	0	Obsidian,@/Obsidian.app/	
+apps	Logseq cache	~/Library/Caches/com.logseq.*/*	a	0		
+apps	Bear cache	~/Library/Caches/com.bear-writer.*/*	a	0		
+apps	Evernote cache	~/Library/Caches/com.evernote.*/*	a	0		
+apps	Yinxiang Note cache	~/Library/Caches/com.yinxiang.*/*	a	0		
+apps	Alfred cache	~/Library/Caches/com.runningwithcrayons.Alfred/*	a	0		
+apps	The Unarchiver cache	~/Library/Caches/cx.c3.theunarchiver/*	a	0		
+apps	TeamViewer cache	~/Library/Caches/com.teamviewer.*/*	a	0		
+apps	AnyDesk cache	~/Library/Caches/com.anydesk.*/*	a	0		
+apps	ToDesk cache	~/Library/Caches/com.todesk.*/*	a	0		
+apps	Sunlogin cache	~/Library/Caches/com.sunlogin.*/*	a	0		
+apps	Update package leftovers	~/Library/Application Support/LarkShell/update/update_downloading/*	f	3		package
+apps	Update package leftovers	~/Library/Application Support/LarkInternational/update/update_downloading/*	f	3		package
+apps	Update package leftovers	~/Library/Application Support/Citro Labs/EgoUpdater/crx_cache/*	f	3		
+apps	Update package leftovers	~/Library/Application Support/Tabbit/TabbitUpdater/crx_cache/*	f	3		
+virtual machines	Parallels cache	~/Library/Caches/com.parallels.*	a	0		
+virtual machines	UTM app cache	~/Library/Caches/com.utmapp.UTM/*	a	0	UTM	
+virtual machines	UTM sandbox cache	~/Library/Containers/com.utmapp.UTM/Data/Library/Caches/*	a	0	UTM	
+virtual machines	UTM temporary files	~/Library/Containers/com.utmapp.UTM/Data/tmp/*	a	0	UTM	
+virtual machines	VirtualBox cache	~/VirtualBox VMs/.cache	a	0		
+virtual machines	Lima download cache	~/Library/Caches/lima/download/by-url-sha256/*	a	0		
+virtual machines	Vagrant temporary files	~/.vagrant.d/tmp/*	a	0		
+app support	Application Support logs/caches	~/Library/Application Support/*/Code Cache/*	a	0		support
+app support	Application Support logs/caches	~/Library/Application Support/*/GPUCache/*	a	0		support
+app support	Application Support logs/caches	~/Library/Application Support/*/DawnCache/*	a	0		support
+app support	Application Support logs/caches	~/Library/Application Support/*/GrShaderCache/*	a	0		support
+app support	Application Support logs/caches	~/Library/Application Support/*/GraphiteDawnCache/*	a	0		support
+app support	Application Support logs/caches	~/Library/Application Support/*/DawnGraphiteCache/*	a	0		support
+app support	Application Support logs/caches	~/Library/Application Support/*/DawnWebGPUCache/*	a	0		support
+app support	Application Support logs/caches	~/Library/Application Support/*/Crashpad/completed/*	a	0		support
+app support	Application Support logs/caches	~/Library/Application Support/*/Cache/*	a	0		marked
+app support	Application Support logs/caches	~/Library/Application Support/*/CachedData/*	a	0		marked
+app support	Application Support logs/caches	~/Library/Group Containers/group.com.apple.contentdelivery/Logs/*	a	0		
+app support	Application Support logs/caches	~/Library/Group Containers/group.com.apple.contentdelivery/Library/Logs/*	a	0		
+leftovers	Orphaned Claude workspace VM	~/Library/Application Support/Claude/vm_bundles/*.bundle	a	0	Claude,@/Claude.app/	machine
+firmware	Cached device firmware	~/Library/iTunes/iPhone Software Updates/*.ipsw	f	0		closed
+firmware	Cached device firmware	~/Library/iTunes/iPad Software Updates/*.ipsw	f	0		closed
+firmware	Cached device firmware	~/Library/iTunes/iPod Software Updates/*.ipsw	f	0		closed
+firmware	Cached device firmware	~/Library/iTunes/Apple TV Software Updates/*.ipsw	f	0		closed
+firmware	Cached device firmware	~/Library/Group Containers/*.group.com.apple.configurator/**/*.ipsw	f	0		closed"#
+
+pub const NAMES: str = r#"*-Clash
+*-clash
+*.InputMethod
+*.inputmethod
+*1dot1dot1dot1*
+*Aerial.saver*
+*Amnezia*
+*Clash-Verge*
+*Fliqlo*
+*GoogleDrive*
+*Hiddify*
+*IME
+*InputMethod*
+*Loon*
+*OneBox*
+*OneDrive*
+*OpenVPN*
+*ShadowsocksX-NG*
+*Surge*
+*V2Box*
+*V2Ray*
+*WireGuard*
+*amnezia*
+*backblaze*
+*box.desktop*
+*clash-verge*
+*cloudflare*warp*
+*dropbox*
+*expressvpn*
+*fliqlo*
+*hiddify*
+*inputmethod*
+*loon*
+*mullvad*
+*nekoray*
+*nordvpn*
+*openvpn*
+*privateinternetaccess*
+*protonvpn*
+*quantumult*
+*sing-box*
+*surfshark*
+*surge*
+*tailscale*
+*v2box*
+*v2ray*
+*windscribe*
+*wireguard*
+*zerotier*
+.GlobalPreferences
+ChatGPT
+Clash-*
+Clash.*
+ClashVerge*
+ClashX*
+Claude
+Codex
+Cursor
+Firefox
+Gemini
+GlobalPreferences
+HIToolbox*
+InputSource*
+JetBrains*
+KeyLayout*
+Keyboard*
+LM Studio
+Ollama
+Quantumult*
+Shadowrocket*
+SiriEntityCache
+Surge*
+TextInput*
+abnerworks.Typora
+accessibility*
+app.cotypist.Cotypist
+app.legcord.Legcord
+backgroundtaskmanagement*
+backgroundtaskmanagementagent
+bluetooth*
+ch.protonmail.pass*
+chat.openai.com.*
+clash-*
+clash.*
+clash_*
+clashverge*
+co.supertool.chatbox
+codex-runtimes
+com.1password.*
+com.CharlesProxy.*
+com.DigiDNA.iMazing*
+com.JohnCoates.Aerial*
+com.activity-indicator.app
+com.adobe.*
+com.affinitydesigner.*
+com.affinityphoto.*
+com.affinitypublisher.*
+com.agilebits.*
+com.airmail.*
+com.airtable.airtable
+com.alibaba.AliLang.osx
+com.alibaba.AlilangMgr.QueryNetworkInfo
+com.alibaba.DingTalkMac
+com.alibaba.alilang3.osx.ShipIt
+com.amazon.drive
+com.amethyst.Amethyst
+com.anthropic.claude*
+com.any.do.*
+com.anydesk.*
+com.apple.*
+com.apple.ActivityMonitor
+com.apple.AddressBook
+com.apple.AppStore
+com.apple.Automator
+com.apple.BKAgentService
+com.apple.Bluetooth*
+com.apple.BluetoothFileExchange
+com.apple.BootCampAssistant
+com.apple.CharacterPicker*
+com.apple.Chess
+com.apple.CloudDocs*
+com.apple.ColorSyncUtility
+com.apple.Console
+com.apple.CoreServices*
+com.apple.Dictionary
+com.apple.DigitalColorMeter
+com.apple.DirectoryUtility
+com.apple.DiskUtility
+com.apple.FaceTime
+com.apple.FontBook
+com.apple.GenerativePlaygroundApp
+com.apple.Home
+com.apple.Image_Capture
+com.apple.KeychainAccess
+com.apple.Magnifier
+com.apple.Maps
+com.apple.MigrateAssistant
+com.apple.MobileSMS
+com.apple.MobileSoftwareUpdate*
+com.apple.Music
+com.apple.NetworkUtility
+com.apple.Notes
+com.apple.Passwords
+com.apple.PhotoBooth
+com.apple.Photos
+com.apple.PressAndHold*
+com.apple.Preview
+com.apple.QuickTimePlayerX
+com.apple.RAIDUtility
+com.apple.Safari
+com.apple.ScreenContinuity
+com.apple.ScreenSharing
+com.apple.ScriptEditor2
+com.apple.SecurityAgent
+com.apple.Settings*
+com.apple.SoftwareUpdate*
+com.apple.Spotlight
+com.apple.Stickies
+com.apple.SystemProfiler
+com.apple.SystemSettings
+com.apple.SystemUIServer
+com.apple.TV
+com.apple.Terminal
+com.apple.TextEdit
+com.apple.TextInput*
+com.apple.VoiceMemos
+com.apple.VoiceOverUtility
+com.apple.WiFi*
+com.apple.Xcode.CloudDocuments
+com.apple.airport*
+com.apple.apps.launcher
+com.apple.audio.AudioMIDISetup
+com.apple.backgroundtaskmanagement*
+com.apple.backup.launcher
+com.apple.bird
+com.apple.bootcampassistant
+com.apple.calculator
+com.apple.clock
+com.apple.cloudd*
+com.apple.controlcenter*
+com.apple.coreservices*
+com.apple.dock
+com.apple.dt.Xcode
+com.apple.exposelauncher
+com.apple.finder
+com.apple.findmy
+com.apple.frameworks*
+com.apple.freeform
+com.apple.games
+com.apple.grapher
+com.apple.helpviewer
+com.apple.iBooks
+com.apple.iBooksX
+com.apple.iCal
+com.apple.iCloud*
+com.apple.inputmethod.*
+com.apple.inputsource*
+com.apple.installer*
+com.apple.journal
+com.apple.keychain*
+com.apple.loginitems*
+com.apple.loginwindow
+com.apple.mail
+com.apple.metadata*
+com.apple.mobilephone
+com.apple.news
+com.apple.notificationcenterui
+com.apple.podcasts
+com.apple.print.PrinterProxy
+com.apple.printcenter
+com.apple.reminders
+com.apple.screenshot.launcher
+com.apple.security*
+com.apple.securityd*
+com.apple.sfl*
+com.apple.sharedfilelist*
+com.apple.shortcuts
+com.apple.siri.launcher
+com.apple.stocks
+com.apple.systempreferences
+com.apple.systempreferences*
+com.apple.trustd*
+com.apple.weather
+com.asana.nativeapp
+com.authy.*
+com.autodesk.*
+com.avid.mediacomposer*
+com.axosoft.gitkraken
+com.backblaze.*
+com.baidu.inputmethod.*
+com.bear-writer.*
+com.binaryfruit.*
+com.binarynights.ForkLift*
+com.bitwarden.*
+com.bjango.istatmenus*
+com.blackmagic-design.*
+com.blacktree.Quicksilver
+com.bohemiancoding.*
+com.box.desktop*
+com.bresink.system-toolkit.*
+com.canva.CanvaDesktop
+com.charlesproxy.charles
+com.cisco.webexmeetings
+com.citrix.*
+com.clash.*
+com.clash.app
+com.cleanshot.*
+com.clickup.*
+com.colliderli.iina
+com.contextual.Contexts
+com.coteditor.CotEditor
+com.crowdstrike.*
+com.culturedcode.*
+com.cyberduck.Cyberduck
+com.daisydiskapp.*
+com.dashlane.*
+com.dayoneapp.*
+com.dbeaver.*
+com.dbvis.DbVisualizer
+com.devmate.*
+com.displaylink.*
+com.divamgupta.diffusionbee
+com.divisiblebyzero.*
+com.docker.*
+com.docker.docker
+com.drawthings.DrawThings
+com.dropbox.*
+com.droplr.droplr-mac
+com.eggerapps.Sequel-Pro
+com.enpass.*
+com.evernote.Evernote
+com.exafunction.windsurf
+com.fabfilter.*
+com.fig.Fig
+com.figma.*
+com.fork.Fork
+com.framerx.*
+com.freemacsoft.AppCleaner
+com.fujitsu.pfu.ScanSnap*
+com.gaosun.eul
+com.getdropbox.*
+com.getkap.*
+com.getpaw.*
+com.getpostman.*
+com.git-tower.Tower*
+com.gitfox.GitFox
+com.github.GitHubDesktop
+com.github.Gitify
+com.github.wez.wezterm
+com.goodnotes.GoodNotes
+com.google.GoogleDrive
+com.google.chrome_remote_desktop*
+com.google.keystone*
+com.googlecode.iterm2
+com.googlecode.rimeime.*
+com.grandperspectiv.*
+com.happenapps.Quitter
+com.hegenberg.*
+com.hnc.Discord
+com.huggingface.huggingchat
+com.hyper.Hyper
+com.ibm.spss.*
+com.if.Amphetamine
+com.inkdrop.*
+com.insomnia.*
+com.invisionapp.*
+com.izotope.*
+com.jetbrains.*
+com.kap.Kap
+com.keepassx.*
+com.knollsoft.Hookshot
+com.knollsoft.Rectangle
+com.koingdev.*
+com.kolide.*
+com.konghq.insomnia
+com.lasersoft-imaging.*
+com.lastpass.*
+com.lightheadsw.Caffeine
+com.linear.linear
+com.linearity.curve
+com.linebreak.CloudApp
+com.literatureandlatte.*
+com.lmstudio.lmstudio
+com.logmein.*
+com.logseq.logseq
+com.luckymarmot.Paw
+com.lwouis.alt-tab-macos
+com.macitbetter.*
+com.macpaw.*
+com.macromates.TextMate
+com.manytricks.*
+com.manytricks.Butler
+com.marginnote.MarginNote*
+com.markmcguill.strongbox*
+com.mathworks.*
+com.maxon.cinema4d
+com.mediaatelier.MenuMeters
+com.microsoft.*
+com.microsoft.OneDrive*
+com.microsoft.SyncReporter
+com.microsoft.VSCode
+com.microsoft.VSCodeInsiders
+com.microsoft.teams*
+com.microsoft.to-do
+com.mizage.divvy
+com.monday.desktop
+com.mongodb.compass
+com.monitorcontrol.*
+com.native-instruments.*
+com.navicat.*
+com.nektony.*
+com.netease.163music
+com.noodlesoft.Hazel
+com.notion.id
+com.nssurge.*
+com.nssurge.surge-mac
+com.obsidianapp.screenrecorder
+com.ollama.ollama
+com.omnigroup.OmniFocus*
+com.omnigroup.OmniOutliner*
+com.omnigroup.omnidisksweeper
+com.onenote.mac
+com.openai.chat*
+com.openai.codex
+com.orbstack.OrbStack
+com.paceap.*
+com.paddle.Paddle*
+com.panic.Nova
+com.panic.transmit*
+com.parallels.desktop.*
+com.perplexity.Perplexity
+com.pgadmin.pgadmin4
+com.pilotmoon.scroll-reverser
+com.pixelmatorteam.*
+com.pointum.hazeover
+com.postbox-inc.postbox
+com.postmanlabs.mac
+com.principle.*
+com.proxyman.*
+com.qiuyuzhou.*
+com.quicken.*
+com.quora.poe.electron
+com.raycast-x.*
+com.raycast.*
+com.readdle.smartemail-Mac
+com.realvnc.*
+com.redis.RedisInsight
+com.reflect.ReflectApp
+com.reincubate.camo
+com.ringcentral.RingCentral
+com.roamresearch.*
+com.runningwithcrayons.Alfred
+com.sas.*
+com.sequel-ace.*
+com.sequelpro.*
+com.setapp.DesktopClient
+com.shirtpocket.*
+com.sketchup.*
+com.skype.skype
+com.slack.Slack
+com.sogou.inputmethod.*
+com.spotify.client
+com.stairways.keyboardmaestro.*
+com.stata.*
+com.strongbox.*
+com.strongboxsafe.*
+com.sublimehq.*
+com.sublimemerge
+com.sublimetext.*
+com.surteesstudios.Bartender
+com.synology.*
+com.tableausoftware.*
+com.teamviewer.*
+com.techsmith.camtasia*
+com.techsmith.snagit*
+com.telerik.Fiddler
+com.tencent.inputmethod.QQInput
+com.tencent.qq
+com.tencent.xinWeChat
+com.termius-dmg
+com.ticktick.*
+com.tinyapp.*
+com.tinyspeck.slackmacgap
+com.todesktop.*
+com.todoist.*
+com.torusknot.SourceTreeNotMAS
+com.trello.trello
+com.tunabellysoftware.*
+com.tunabellysoftware.ScreenFloat
+com.typora.*
+com.ulyssesapp.*
+com.uranusjr.macdown
+com.usebruno.app
+com.utmapp.UTM
+com.v2ray.*
+com.vagrant.*
+com.valentina-db.Valentina-Studio
+com.visualstudio.*
+com.visualstudio.code.*
+com.vmware.fusion
+com.wireguard.*
+com.wolfram.*
+com.xnipapp.xnip
+com.yubico.*
+com.zeplin.*
+com.zerotier.*
+dev.kdrag0n.MacVirt
+dev.orbstack.*
+dev.orbstack.OrbStack
+dev.warp.Warp-Stable
+dock
+eu.exelban.Stats
+finder
+homebrew.mxcl.*
+iZotope
+im.rime.*
+in.sinew.Enpass*
+in.sinew.enpass*
+inputsource*
+io.alacritty
+io.filezilla.FileZilla
+io.mpv
+io.tailscale.*
+keyboard*
+keychain*
+keylayout*
+loginwindow
+md.obsidian
+me.proton.pass*
+mihomo*
+net.cindori.sensei
+net.kovidgoyal.kitty
+net.matthewpalmer.Vanilla
+net.openvpn.*
+net.shinyfrog.bear
+net.telestream.screenflow*
+net.whatsapp.WhatsApp
+network*
+notification*
+notion.id
+org.amnezia.*
+org.chromium.chromoting*
+org.cups.*
+org.keepassx.*
+org.keepassxc.*
+org.mozilla.*
+org.pqrs.Karabiner*
+org.pqrs.Karabiner-Elements
+org.rstudio.*
+org.sparkle-project.Sparkle*
+org.telegram.desktop
+org.videolan.vlc
+org.virtualbox.app.VirtualBox
+org.xquartz.*
+page.jan.jan
+pw.buttercup.*
+ru.keepcoder.Telegram
+safari
+security*
+sh.brew.*
+systempreferences
+tcc
+textinput*
+tv.plex.player.desktop
+universalaccess*
+us.zoom.updater*
+us.zoom.xos
+wifi*
+ws.agile.*"#

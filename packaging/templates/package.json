@@ -1,0 +1,26 @@
+{
+  "name": "{{npm}}",
+  "version": "{{version}}",
+  "description": "A fast disk cleaner for your Mac's terminal, written in Blood.",
+  "homepage": "{{homepage}}",
+  "repository": {
+    "type": "git",
+    "url": "git+{{repo}}.git"
+  },
+  "license": "{{license}}",
+  "bin": {
+    "hemorrhage": "bin/hemorrhage"
+  },
+  "files": [
+    "bin"
+  ],
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

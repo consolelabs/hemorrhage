@@ -1,0 +1,10 @@
+{
+  "$schema": "https://unpkg.com/wrangler@4.172.1/config-schema.json",
+  "name": "hemorrhage",
+  "account_id": "e391840e6ae895f726fa2c7de998960c",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "hemorrhage.console.so", "custom_domain": true }],
+  "assets": { "directory": "./dist", "not_found_handling": "none" }
+}

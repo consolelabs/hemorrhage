@@ -1,0 +1,32 @@
+namespace hemorrhage.tool
+
+pub struct Got { code: i32, out: str, err: str }
+
+pub fn run(words: Vec<str>, folder: str, seconds: u64) -> Got needs { std.sys.Process } {
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut cmd, words[i]) }
+    if !folder.is_empty() { std.sys.in_dir(mut cmd, folder) }
+    std.sys.timeout(mut cmd, seconds * 1000000000)
+    let o = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return Got { code: -1, out: "", err: "" } }
+    let code: i32 = match o.status {
+        .Code { code: c } => c.to_i32(),
+        _ => -1,
+    }
+    Got { code, out: o.stdout.clone(), err: o.stderr.clone() }
+}
+
+pub fn attach(words: Vec<str>) -> i32 needs { std.sys.Process } {
+    let argv: Vec<std.bytes.Bytes> = []
+    for w in words {
+        let b = std.bytes.Bytes.with_capacity(w.len() + 1)
+        b.push_str(w)
+        argv.push(move b)
+    }
+    let cmd = std.sys.RawCommand.new(move argv)
+    let how = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let end = std.sys.run_raw_inherit(cmd, how) catch { std.sys.IoError { .. } => return -1 }
+    match end {
+        .Code { code: c } => c.to_i32(),
+        _ => -1,
+    }
+}

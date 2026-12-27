@@ -1,0 +1,9 @@
+Package {
+    name: "hemorrhage"
+    entry: "hemorrhage.main"
+    deps: [Dep { name: "shader", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["getattrlistbulk", "__getdirentries64", "open", "openat", "close", "fstat", "unlinkat", "usleep", "geteuid", "read", "write", "poll", "ioctl", "tcgetattr", "tcsetattr", "cfmakeraw", "statfs", "objc_msgSend", "sel_registerName", "objc_getClass", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "MTLCreateSystemDefaultDevice", "proc_listallpids", "proc_pidinfo", "proc_pidfdinfo", "proc_pidpath", "sysctl", "getpid", "getuid", "chmod", "lstat", "access", "kill", "sysctlbyname", "getfsstat", "mach_host_self", "task_self_trap", "host_processor_info", "host_statistics64", "vm_deallocate", "memcpy", "IOServiceMatching", "IOServiceGetMatchingService", "IOServiceGetMatchingServices", "IOIteratorNext", "IORegistryEntryCreateCFProperties", "IOObjectRelease", "IOServiceOpen", "IOServiceClose", "IOConnectCallStructMethod", "CFRelease"]
+        macos: Link { frameworks: ["Metal", "Foundation", "IOKit", "CoreFoundation"] }
+    }
+}

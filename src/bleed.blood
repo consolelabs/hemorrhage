@@ -1,0 +1,98 @@
+namespace hemorrhage.bleed
+
+const DOTS: u64 = 4
+pub const BEAT: u64 = 16
+
+fn dotted(cols: Vec<u64>) -> Vec<str> {
+    let bits: [u64; 8] = [1, 2, 4, 64, 8, 16, 32, 128]
+    let out: Vec<str> = []
+    for x in 0..cols.len() / 2 {
+        let glyph: u64 = 0
+        for k in 0u64..8u64 { if cols[x * 2 + k / DOTS] >> (k % DOTS) & 1 == 1 { glyph |= bits[k] } }
+        let raw: Vec<u8> = if glyph == 0 { [32] } else { [226, (160 + (glyph >> 6)).to_u8(), (128 + (glyph & 63)).to_u8()] }
+        out.push(std.text.from_utf8(raw) ?? " ")
+    }
+    out
+}
+
+pub fn drop(time: f64, period: f64) -> u64 {
+    let u = time - (time / period).floor() * period
+    let grow = period - 0.4
+    if u < grow {
+        let long = std.num.min((u / grow * 4.0).floor().to_u64(), 3)
+        return (1 << long) - 1
+    }
+    let fall = (34.0 * (u - grow) * (u - grow)).floor().to_u64()
+    if fall < DOTS { 7 << fall & 15 } else { 0 }
+}
+
+fn hang(mut cols: Vec<u64>, at: u64, dots: u64) {
+    if at == 0 || at + 1 >= cols.len() { return }
+    cols[at - 1] = cols[at - 1] | (dots >> 1)
+    cols[at] = cols[at] | dots
+    cols[at + 1] = cols[at + 1] | (dots >> 1)
+}
+
+fn drips(l: hemorrhage.screen.Look, time: f64, width: u64, spots: Vec<(u64, f64, f64)>) -> str {
+    let cols: Vec<u64> = std.Vec.filled(width * 2, 0u64)
+    for s in spots { hang(mut cols, s.0, drop(time + s.2, s.1)) }
+    l.red(std.text.join(dotted(cols), ""))
+}
+
+pub fn title(l: hemorrhage.screen.Look, time: f64) -> str { drips(l, time, hemorrhage.mark.WIDTH, [(19, 5.3, 0.0), (31, 7.9, 3.1), (57, 6.7, 5.2), (79, 9.1, 1.7), (99, 8.3, 6.0)]) }
+
+pub fn stamp(l: hemorrhage.screen.Look, time: f64, width: u64) -> str {
+    let spots: Vec<(u64, f64, f64)> = [(3, 3.1, 1.0)]
+    if width > 9 { spots.push((width + 1, 4.3, 2.9)) }
+    if width > 5 { spots.push((width * 2 - 4, 3.7, 0.2)) }
+    drips(l, time, width, spots)
+}
+
+pub fn span(line: str) -> (u64, u64) {
+    let part = line.split("\x1b")
+    if part.len() < 2 { return (0, 0) }
+    let ink = part[1].split("m")
+    (hemorrhage.screen.cells(part[0]), if ink.len() < 2 { 0 } else { hemorrhage.screen.cells(part[1]) - hemorrhage.screen.cells(ink[0]) - 1 })
+}
+
+pub fn under(l: hemorrhage.screen.Look, line: str, since: u64, y: u64, mut f: hemorrhage.term.Frame) {
+    let (at, width) = span(line)
+    if width > 3 { f.put(at + 2, y, width, stamp(l, if l.moving { hemorrhage.screen.seconds(since) } else { 1.4 }, width)) }
+}
+
+pub fn wound(l: hemorrhage.screen.Look, time: f64, level: f64, width: u64) -> str {
+    let edge = (std.num.clamp(level, 0.0, 1.0) * (width * 2).to_f64()).floor().to_u64()
+    let spots: Vec<(u64, f64, f64)> = if edge > 2 { [(edge - 2, 0.75, 0.0)] } else { [] }
+    let at: u64 = 3
+    let k: u64 = 0
+    while at + 6 < edge {
+        spots.push((at, 2.3 + (k * 7 % 5).to_f64() * 0.45, k.to_f64() * 1.3))
+        at += 9 + k * 5 % 7
+        k += 1
+    }
+    drips(l, time, width, spots)
+}
+
+fn wave(at: i64) -> u64 {
+    let shape: [u64; 16] = [4, 4, 4, 4, 4, 4, 2, 4, 4, 7, 12, 4, 4, 2, 2, 4]
+    if at < 0 { 4 } else { shape[at.to_u64() % 16] }
+}
+
+pub fn pulse(l: hemorrhage.screen.Look, beats: f64) -> str {
+    let now = (beats * 16.0).floor().to_i64()
+    let cols: Vec<u64> = []
+    for x in 0..BEAT * 2 { cols.push(wave(now - (BEAT * 2 - x).to_i64())) }
+    let all = dotted(cols)
+    let out = ""
+    for x in 0..all.len() {
+        let hot = (cols[x * 2] | cols[x * 2 + 1]) & 9 != 0
+        out.push(if hot { l.red(all[x]) } else { l.dim(all[x]) })
+    }
+    out
+}
+
+pub fn smear(l: hemorrhage.screen.Look, stamp: str) -> str {
+    if !l.color { return stamp.clone() }
+    let streaks: Vec<u64> = [15, 15, 15, 14, 15, 10, 14, 10, 11, 2, 8, 10, 2, 0, 2, 0]
+    "$stamp${l.red(std.text.join(dotted(streaks), ""))}"
+}

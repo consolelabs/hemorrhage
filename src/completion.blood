@@ -1,0 +1,195 @@
+namespace hemorrhage.completion
+
+const ZSH: str = r#"#compdef hemorrhage
+_hemorrhage() {
+  local -a commands
+  commands=(
+    'clean:free up caches and logs'
+    'uninstall:remove apps and what they leave'
+    'analyze:see what fills your disk'
+    'status:see how your Mac is doing'
+    'purge:remove project leftovers'
+    'installer:remove installer files'
+    'history:see what was removed'
+    'completion:complete commands with tab'
+    'update:rebuild from the newest source'
+    'remove:remove hemorrhage itself'
+  )
+  if (( CURRENT == 2 )); then
+    _describe 'command' commands
+    return
+  fi
+  case ${words[2]} in
+    clean) compadd -- --dry-run --all --json --still ;;
+    uninstall) compadd -- --dry-run --list --permanent --with-data --keep-data --json ;;
+    analyze) compadd -- --json ;;
+    status) compadd -- --json --watch --interval --proc-cpu-threshold --proc-cpu-window --proc-cpu-alerts ;;
+    purge) compadd -- --dry-run --paths --include-empty --yes --json ;;
+    installer) compadd -- --dry-run ;;
+    history) compadd -- --json --limit ;;
+    completion) compadd -- --dry-run bash zsh fish ;;
+    update) compadd -- --force ;;
+    remove) compadd -- --dry-run ;;
+  esac
+  case ${words[2]} in
+    analyze|purge) _files -/ ;;
+  esac
+}
+(( $+functions[compdef] )) || { autoload -Uz compinit && compinit; }
+compdef _hemorrhage hemorrhage
+"#
+
+const BASH: str = r#"_hemorrhage() {
+  local cur="${COMP_WORDS[COMP_CWORD]}" words=""
+  if [ "$COMP_CWORD" -eq 1 ]; then
+    words="clean uninstall analyze status purge installer history completion update remove"
+  else
+    case "${COMP_WORDS[1]}" in
+      clean) words="--dry-run --all --json --still" ;;
+      uninstall) words="--dry-run --list --permanent --with-data --keep-data --json" ;;
+      analyze) words="--json" ;;
+      status) words="--json --watch --interval --proc-cpu-threshold --proc-cpu-window --proc-cpu-alerts" ;;
+      purge) words="--dry-run --paths --include-empty --yes --json" ;;
+      installer) words="--dry-run" ;;
+      history) words="--json --limit" ;;
+      completion) words="--dry-run bash zsh fish" ;;
+      update) words="--force" ;;
+      remove) words="--dry-run" ;;
+    esac
+  fi
+  COMPREPLY=($(compgen -W "$words" -- "$cur"))
+}
+complete -o default -F _hemorrhage hemorrhage
+"#
+
+const FISH: str = r#"complete -c hemorrhage -f
+complete -c hemorrhage -n __fish_use_subcommand -a clean -d 'free up caches and logs'
+complete -c hemorrhage -n __fish_use_subcommand -a uninstall -d 'remove apps and what they leave'
+complete -c hemorrhage -n __fish_use_subcommand -a analyze -d 'see what fills your disk'
+complete -c hemorrhage -n __fish_use_subcommand -a status -d 'see how your Mac is doing'
+complete -c hemorrhage -n __fish_use_subcommand -a purge -d 'remove project leftovers'
+complete -c hemorrhage -n __fish_use_subcommand -a installer -d 'remove installer files'
+complete -c hemorrhage -n __fish_use_subcommand -a history -d 'see what was removed'
+complete -c hemorrhage -n __fish_use_subcommand -a completion -d 'complete commands with tab'
+complete -c hemorrhage -n __fish_use_subcommand -a update -d 'rebuild from the newest source'
+complete -c hemorrhage -n __fish_use_subcommand -a remove -d 'remove hemorrhage itself'
+complete -c hemorrhage -n '__fish_seen_subcommand_from clean' -l dry-run
+complete -c hemorrhage -n '__fish_seen_subcommand_from clean' -l all
+complete -c hemorrhage -n '__fish_seen_subcommand_from clean' -l json
+complete -c hemorrhage -n '__fish_seen_subcommand_from clean' -l still
+complete -c hemorrhage -n '__fish_seen_subcommand_from uninstall' -l dry-run
+complete -c hemorrhage -n '__fish_seen_subcommand_from uninstall' -l list
+complete -c hemorrhage -n '__fish_seen_subcommand_from uninstall' -l permanent
+complete -c hemorrhage -n '__fish_seen_subcommand_from uninstall' -l with-data
+complete -c hemorrhage -n '__fish_seen_subcommand_from uninstall' -l keep-data
+complete -c hemorrhage -n '__fish_seen_subcommand_from uninstall' -l json
+complete -c hemorrhage -n '__fish_seen_subcommand_from analyze' -l json
+complete -c hemorrhage -n '__fish_seen_subcommand_from status' -l json
+complete -c hemorrhage -n '__fish_seen_subcommand_from status' -l watch
+complete -c hemorrhage -n '__fish_seen_subcommand_from status' -l interval
+complete -c hemorrhage -n '__fish_seen_subcommand_from status' -l proc-cpu-threshold
+complete -c hemorrhage -n '__fish_seen_subcommand_from status' -l proc-cpu-window
+complete -c hemorrhage -n '__fish_seen_subcommand_from status' -l proc-cpu-alerts
+complete -c hemorrhage -n '__fish_seen_subcommand_from purge' -l dry-run
+complete -c hemorrhage -n '__fish_seen_subcommand_from purge' -l paths
+complete -c hemorrhage -n '__fish_seen_subcommand_from purge' -l include-empty
+complete -c hemorrhage -n '__fish_seen_subcommand_from purge' -l yes
+complete -c hemorrhage -n '__fish_seen_subcommand_from purge' -l json
+complete -c hemorrhage -n '__fish_seen_subcommand_from installer' -l dry-run
+complete -c hemorrhage -n '__fish_seen_subcommand_from history' -l json
+complete -c hemorrhage -n '__fish_seen_subcommand_from history' -l limit
+complete -c hemorrhage -n '__fish_seen_subcommand_from completion' -l dry-run
+complete -c hemorrhage -n '__fish_seen_subcommand_from completion' -a bash
+complete -c hemorrhage -n '__fish_seen_subcommand_from completion' -a zsh
+complete -c hemorrhage -n '__fish_seen_subcommand_from completion' -a fish
+complete -c hemorrhage -n '__fish_seen_subcommand_from update' -l force
+complete -c hemorrhage -n '__fish_seen_subcommand_from remove' -l dry-run
+complete -c hemorrhage -n '__fish_seen_subcommand_from analyze purge' -F
+"#
+
+pub const MARK: str = "# hemorrhage shell completion"
+
+pub fn script(shell: str) -> str { if shell == "zsh" { ZSH } else if shell == "bash" { BASH } else { FISH } }
+
+pub fn line(shell: str) -> str { r#"if output="$(hemorrhage completion SHELL 2>/dev/null)"; then eval "$output"; fi"#.replace("SHELL", shell) }
+
+pub fn is_own(text: str) -> bool {
+    let t = text.trim()
+    if t == MARK { return true }
+    for s in ["bash", "zsh"] {
+        if t == line(s) || t == r#"eval "$(hemorrhage completion SHELL)""#.replace("SHELL", s) || t == "source <(hemorrhage completion $s)" { return true }
+    }
+    t == "hemorrhage completion fish | source"
+}
+
+pub fn without(text: str) -> str {
+    let out: Vec<str> = []
+    for l in text.split("\n") {
+        if is_own(l) {
+            if l.trim() == MARK && out.len() > 0 && out[out.len() - 1].is_empty() { out.truncate(out.len() - 1) }
+            continue
+        }
+        out.push(l.clone())
+    }
+    std.text.join(out, "\n")
+}
+
+pub fn target(home: str, shell: str) -> str needs { std.sys.Fs } {
+    if shell == "zsh" { return "$home/.zshrc" }
+    if shell == "fish" { return "$home/.config/fish/completions/hemorrhage.fish" }
+    if hemorrhage.config.exists("$home/.bash_profile") { "$home/.bash_profile" } else { "$home/.bashrc" }
+}
+
+fn readable(path: str) -> bool needs { std.sys.Fs } {
+    if !hemorrhage.config.exists(path) { return true }
+    let _ = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return false,
+        std.Malformed { .. } => return false,
+    }
+    true
+}
+
+fn put(home: str, shell: str, path: str) -> bool needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Fs } {
+    if shell == "fish" {
+        std.sys.Fs.make_dir_all("$home/.config/fish/completions") catch { std.sys.IoError { .. } => return false }
+        return hemorrhage.kit.replace_text(path, FISH)
+    }
+    if !readable(path) { return false }
+    let kept = without(hemorrhage.kit.text(path))
+    if !kept.is_empty() && !kept.ends_with("\n") { kept.push("\n") }
+    hemorrhage.kit.replace_text(path, "$kept${if kept.is_empty() { "" } else { "\n" }}$MARK\n${line(shell)}\n")
+}
+
+pub fn perform(c: hemorrhage.kit.Ctx, dry: bool, mut t: hemorrhage.term.Term) -> hemorrhage.kit.Ending needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let l = c.look
+    let shell = hemorrhage.rules.split_last("/${std.sys.Env.var("SHELL") ?? ""}").1
+    let known: Vec<str> = ["zsh", "bash", "fish"]
+    if !known.contains(shell) {
+        t.close()
+        hemorrhage.kit.summary(l, "completion", ["${if shell.is_empty() { "this shell" } else { shell }} isn't supported. zsh, bash and fish are."])
+        return .Done { code: 1 }
+    }
+    if hemorrhage.tools.which("hemorrhage").is_empty() {
+        t.close()
+        hemorrhage.kit.summary(l, "completion", ["your shell can't find hemorrhage yet. put it in a folder on your PATH, then run this again."])
+        return .Done { code: 1 }
+    }
+    let path = target(c.home, shell)
+    let short = hemorrhage.view.short(c.home, path)
+    let there = if shell == "fish" { hemorrhage.config.exists(path) } else { without(hemorrhage.kit.text(path)) != hemorrhage.kit.text(path) }
+    if !there && !dry {
+        let what: Vec<str> = if shell == "fish" { [short.clone()] } else { [short.clone(), line(shell)] }
+        if !hemorrhage.pick.ask(l, mut t, "completion", false, what, "add tab completion for $shell", false) { return .Left { note: "nothing was changed." } }
+    }
+    t.close()
+    if dry {
+        hemorrhage.kit.summary(l, "dry run", ["$short would ${if there { "be updated" } else { "get tab completion" }}. nothing was changed."])
+        return .Done { code: 0 }
+    }
+    if !put(c.home, shell, path) {
+        hemorrhage.kit.summary(l, "completion", ["couldn't change $short, so it's as it was."])
+        return .Done { code: 1 }
+    }
+    hemorrhage.kit.summary(l, "completion", ["tab completion ${if there { "updated" } else { "added" }} in $short", l.gray("open a new terminal to use it.")])
+    .Done { code: 0 }
+}

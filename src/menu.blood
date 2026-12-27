@@ -1,0 +1,104 @@
+namespace hemorrhage.menu
+
+@derive(Copy, Eq)
+pub enum Choice { Clean, Uninstall, Analyze, Status, Purge, Installer, More, Version, Quit }
+
+pub const COUNT: u64 = 6
+
+pub fn choice(n: u64) -> Choice {
+    let all: Vec<Choice> = [.Clean, .Uninstall, .Analyze, .Status, .Purge, .Installer]
+    all[n]
+}
+
+fn words(n: u64) -> (str, str) {
+    let all: Vec<(str, str)> = [("clean", "caches and logs"), ("uninstall", "apps and their files"), ("analyze", "what fills your disk"), ("status", "how your Mac is doing"), ("purge", "project leftovers"), ("installer", "old installer files")]
+    all[n].clone()
+}
+
+fn option(l: hemorrhage.screen.Look, n: u64, on: bool, wide: u64) -> str {
+    let (name, about) = words(n)
+    let text = "${n + 1}. ${if wide < 37 { name } else { "${hemorrhage.screen.pad(name, 11)}$about" }}"
+    if on { "${l.red("➤")} ${if wide < 37 { l.bold(text) } else { "${l.bold(text[0..14].clone())}${text[14..text.len()]}" }}" } else { l.gray("  $text") }
+}
+
+fn place(size: hemorrhage.term.Size) -> hemorrhage.stage.Area {
+    let wide = size.cols >= 100
+    let x = if wide { hemorrhage.mark.WIDTH + 6 } else { 46u64 }
+    let y: u64 = if wide { 1 } else { 6 }
+    if size.cols < x + 26 || size.rows < y + 14 { return hemorrhage.stage.Area { x: 0, y: 0, cols: 0, rows: 0 } }
+    let rows = std.num.min(std.num.min(size.rows - y - 1, (size.cols - x - 2) / 2), 30)
+    hemorrhage.stage.Area { x, y, cols: rows * 2, rows }
+}
+
+fn is_big(size: hemorrhage.term.Size) -> bool { size.cols >= hemorrhage.mark.WIDTH + 4 && size.rows >= 18 }
+
+fn text(l: hemorrhage.screen.Look, at: u64, size: hemorrhage.term.Size, wide: u64, mut f: hemorrhage.term.Frame) {
+    let big = is_big(size)
+    let y: u64 = if size.rows < 13 { 0 } else { 1 }
+    if big {
+        let rows = hemorrhage.mark.rows()
+        for i in 0..rows.len() { f.put(2, y + i, hemorrhage.mark.WIDTH, l.red(rows[i])) }
+        y += 5
+    } else {
+        f.put(2, y, wide, l.red("hemorrhage"))
+        y += if size.rows < 13 { 1 } else { 2 }
+    }
+    if size.rows >= 13 {
+        f.put(2, y, wide, if wide < 29 { "" } else { "see what your Mac can ${l.stamp("lose")}." })
+        y += if big { 3 } else { 2 }
+    }
+    let room = std.num.max(std.num.min(COUNT.to_i64(), size.rows.to_i64() - y.to_i64() - 1), 1).to_u64()
+    let top = if at >= room { at - room + 1 } else { 0 }
+    for i in top..top + room { f.put(2, y + i - top, wide, option(l, i, at == i, wide)) }
+    y += room + (if size.rows >= 13 { 1u64 } else { 0 })
+    f.put(2, y, wide, l.gray(if wide < 37 { "↑↓  enter  q quit" } else { "↑↓  enter  m more  v version  q quit" }))
+}
+
+pub fn run(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> Choice needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal } {
+    let at: u64 = 0
+    let begin = std.perf.now_ns()
+    let was = (0u64, 0u64)
+    let first = true
+    let dirty = true
+    loop {
+        let now = std.perf.now_ns()
+        let size = hemorrhage.term.size()
+        let resized = was.0 != size.rows || was.1 != size.cols
+        if l.moving || resized || dirty {
+            let f = hemorrhage.term.Frame.new(l.color)
+            if resized {
+                f.wipe()
+                stage.with { mut st => st.forget() }
+            }
+            let area = place(size)
+            let time = if l.moving { hemorrhage.screen.seconds(begin) } else { 6.0 }
+            if resized || dirty { text(l, at, size, std.num.min(43, size.cols - 3), mut f) }
+            if l.color && is_big(size) { f.put(2, 1 + hemorrhage.mark.HEIGHT, hemorrhage.mark.WIDTH, hemorrhage.bleed.title(l, time)) }
+            if !first && area.rows > 0 {
+                let _ = hemorrhage.screen.draw(stage, mut f, area, hemorrhage.stage.Shot { time, waste: 0.2, flow: 0.12, light: std.num.min(time * 1.4, 1.0) })
+            }
+            f.send()
+            was = (size.rows, size.cols)
+            dirty = first
+            if first {
+                first = false
+                continue
+            }
+        }
+        let k = hemorrhage.term.menu_key(t.key(if l.moving { hemorrhage.screen.rest(now, 33).to_i32() } else { 250 }))
+        match k {
+            .None => continue,
+            .Up => at = if at > 0 { at - 1 } else { COUNT - 1 },
+            .Down => at = (at + 1) % COUNT,
+            .Enter => return choice(at),
+            .Quit => return .Quit,
+            .Char { c } => {
+                if c >= '1' && c <= '6' { return choice((c - '1').to_u64()) }
+                if c == 'm' || c == 'M' { return .More }
+                if c == 'v' || c == 'V' { return .Version }
+            }
+            _ => (),
+        }
+        dirty = true
+    }
+}

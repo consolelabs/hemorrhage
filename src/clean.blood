@@ -1,0 +1,1274 @@
+namespace hemorrhage.clean
+
+pub struct Row { label: str, path: str, files: bool, age: i64, apps: str, rule: str }
+
+pub struct Hit { path: str, kind: std.sys.FileKind }
+
+pub struct Group { label: str, hits: Vec<Hit> }
+
+pub struct Plan {
+    home: str
+    list: Vec<str>
+    now: i64
+    names: hemorrhage.shield.Names
+    procs: hemorrhage.procs.Procs
+    lines: Vec<str>
+    low: Vec<str>
+    tmp: str
+    cache: str
+    brew: str
+    open: std.Set<str>
+    nodes: std.Set<(u64, u64)>
+    held: Vec<str>
+    memo: Map<str, bool>
+    halted: bool
+    all_open: bool
+    blind: bool
+    unsure: std.Set<str>
+    taken: std.Set<str>
+    above: std.Set<str>
+    busy: Map<str, bool>
+    shut: Vec<str>
+    alive: Map<str, bool>
+    pids: std.Set<str>
+    ids: Map<str, str>
+    booted: i32
+    groups: Vec<Group>, stopped: std.Set<str>, only: std.Set<str>
+}
+
+fn rows() -> Vec<Row> {
+    let out: Vec<Row> = []
+    for l in hemorrhage.targets.PLACES.split("\n") {
+        let f = l.split("\t")
+        if f.len() != 7 { continue }
+        let days = std.text.parse_u64(f[4]) ?? 0
+        out.push(Row { label: f[1].clone(), path: f[2].clone(), files: f[3] == "f", age: if f[4].contains(".") { 3600 } else { days.to_i64() * 86400 }, apps: f[5].clone(), rule: f[6].clone() })
+    }
+    out
+}
+
+pub fn entries(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { std.sys.Fs.list(path) catch { std.sys.IoError { .. } => [] } }
+
+fn is_wild(s: str) -> bool { s.contains("*") || s.contains("?") || s.contains("[") }
+
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+pub fn shaped(name: str, shape: str) -> bool {
+    let at = shape.find("[0-9]") ?? shape.len()
+    if at == shape.len() { return hemorrhage.guard.fits(name, shape) }
+    let before = shape[0..at].clone()
+    let after = shape[at + 5..shape.len()].clone()
+    for i in 0..name.len() {
+        if is_digit(name.byte(i)) && hemorrhage.guard.fits(name[0..i], before) && hemorrhage.guard.fits(name[i + 1..name.len()], after) { return true }
+    }
+    false
+}
+
+fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(st.kind)
+}
+
+fn deep_files(base: str, depth: u64, mut out: Vec<Hit>) -> bool needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(base) catch { std.sys.IoError { .. } => return false }
+    for e in all {
+        if e.kind == std.sys.FileKind.File { out.push(Hit { path: "$base/${e.name}", kind: e.kind }) }
+        if e.kind == std.sys.FileKind.Dir && depth < 5 && !deep_files("$base/${e.name}", depth + 1, mut out) { return false }
+    }
+    true
+}
+
+fn expand(base: str, parts: Vec<str>, at: u64, hidden: bool, depth: u64, mut out: Vec<Hit>) -> bool needs { std.sys.Fs } {
+    let part = parts[at].clone()
+    let last = at + 1 == parts.len()
+    if part == "**" {
+        if last { return deep_files(base, 1, mut out) }
+        let below = std.sys.Fs.list(base) catch { std.sys.IoError { .. } => return false }
+        if !expand(base, parts, at + 1, hidden, depth, mut out) { return false }
+        if depth < 4 {
+            for e in below {
+                if e.kind == std.sys.FileKind.Dir && !expand("$base/${e.name}", parts, at, hidden, depth + 1, mut out) { return false }
+            }
+        }
+        return true
+    }
+    if !is_wild(part) {
+        let path = "$base/$part"
+        if !last {
+            if kind_of(path) is .Some(k) { if k == std.sys.FileKind.Dir { return expand(path, parts, at + 1, hidden, depth, mut out) } }
+        } else if kind_of(path) is .Some(k) {
+            out.push(Hit { path, kind: k })
+        }
+        return true
+    }
+    for e in entries(base) {
+        if e.name.starts_with(".") && !part.starts_with(".") && !(last && hidden) { continue }
+        if !shaped(e.name, part) { continue }
+        let path = "$base/${e.name}"
+        if last {
+            out.push(Hit { path, kind: e.kind })
+        } else if e.kind == std.sys.FileKind.Dir && !expand(path, parts, at + 1, hidden, depth, mut out) {
+            return false
+        }
+    }
+    true
+}
+
+fn Plan.hits(p: Plan, path: str, hidden: bool) -> Vec<Hit> needs { std.sys.Fs } {
+    let out: Vec<Hit> = []
+    let base = "/"
+    let rest = path.clone()
+    if path.starts_with("~/") {
+        base = p.home.clone()
+        rest = path[2..path.len()].clone()
+    } else if path.starts_with("@") {
+        let end = path.find("/") ?? path.len()
+        let key = path[0..end].clone()
+        base = if key == "@tmp" { p.tmp.clone() } else if key == "@cache" { p.cache.clone() } else { p.brew.clone() }
+        if base.is_empty() { return out }
+        rest = path[end + 1..path.len()].clone()
+    } else {
+        base = ""
+        rest = path[1..path.len()].clone()
+    }
+    if !expand(base, rest.split("/"), 0, hidden, 0, mut out) { return [] }
+    out
+}
+
+fn base_name(s: str) -> str {
+    let n = hemorrhage.rules.split_last(s).1
+    if n.ends_with(".js") { n[0..n.len() - 3].clone() } else if n.ends_with(".cjs") { n[0..n.len() - 4].clone() } else { n }
+}
+
+pub fn runs(p: hemorrhage.procs.Procs, lines: Vec<str>, apps: str) -> bool {
+    for a in apps.split(",") {
+        if a.is_empty() { continue }
+        if a.starts_with("@") {
+            let want = a[1..a.len()].clone()
+            for l in lines { if l.contains(want) { return true } }
+        } else if a.starts_with("#") {
+            let want = a[1..a.len()].clone()
+            for l in lines { if l.contains(want) { for x in std.text.split_whitespace(l) { if base_name(x) == want { return true } } } }
+        } else if p.running(a) {
+            return true
+        }
+    }
+    false
+}
+
+fn blocker(p: Plan, apps: str) -> str {
+    for a in apps.split(",") {
+        if !a.is_empty() && !a.starts_with("@") && !a.starts_with("#") && p.procs.running(a) { return a.replace(" Helper", "") }
+    }
+    for a in apps.split(",") {
+        let at = a.find(".app") ?? 0
+        if at > 0 { return hemorrhage.rules.split_last(a[0..at].clone()).1 }
+        if a.starts_with("#") { return a[1..a.len()].clone() }
+    }
+    ""
+}
+
+fn Plan.is_busy(mut p: Plan, apps: str) -> bool {
+    if apps.is_empty() { return false }
+    if p.blind { return true }
+    if p.busy.lookup(apps) is .Some(v) { return v }
+    let v = runs(p.procs, p.lines, apps)
+    p.busy.insert(apps.clone(), v)
+    v
+}
+
+fn is_word_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || is_digit(b) }
+
+pub fn has_word(line: str, word: str) -> bool {
+    let from: u64 = 0
+    loop {
+        let at = line.find_from(word, from) ?? line.len()
+        if at >= line.len() { return false }
+        let end = at + word.len()
+        if (at == 0 || !is_word_byte(line.byte(at - 1))) && (end == line.len() || !is_word_byte(line.byte(end))) { return true }
+        from = at + 1
+        while from < line.len() && line.byte(from) >= 128 && line.byte(from) < 192 { from += 1 }
+    }
+}
+
+pub fn bundle_id(app: str) -> str needs { hemorrhage.plist.Objects } {
+    let pool = hemorrhage.plist.Objects.push()
+    defer hemorrhage.plist.Objects.pop(pool)
+    let d = hemorrhage.plist.load("$app/Contents/Info.plist")
+    if d == 0 { return "" }
+    hemorrhage.plist.text(hemorrhage.plist.get(d, "CFBundleIdentifier"))
+}
+
+fn is_bundle_id(id: str) -> bool {
+    let parts = id.split(".")
+    if parts.len() < 2 || id == "unknown" { return false }
+    for q in parts {
+        if q.is_empty() || q.starts_with("-") { return false }
+        for i in 0..q.len() { if !is_word_byte(q.byte(i)) && q.byte(i) != '-' { return false } }
+    }
+    true
+}
+
+pub fn unrelated(own: str, id: str, program: str) -> bool {
+    if !is_bundle_id(own) || own == id || own.starts_with("$id.") || id.starts_with("$own.") { return false }
+    let parts = id.split(".")
+    hemorrhage.rules.split_last(program).1 != parts[parts.len() - 1]
+}
+
+fn Plan.is_app_path(p: Plan, path: str) -> bool { path.starts_with("/Applications/") || path.starts_with("${p.home}/Applications/") }
+
+fn Plan.other_app(mut p: Plan, program: str, start: str, line: str, id: str) -> bool needs { hemorrhage.plist.Objects, std.sys.Fs } {
+    if !p.is_app_path(program) || (!start.is_empty() && !p.is_app_path(start)) { return false }
+    let at = program.find(".app/") ?? 0
+    if at == 0 { return false }
+    let app = program[0..at + 4].clone()
+    if !hemorrhage.config.is_folder(app) { return false }
+    let own = p.ids.get(app) ?? "?"
+    if own == "?" {
+        own = hemorrhage.pick.lower(bundle_id(app))
+        p.ids.insert(app, own.clone())
+    }
+    let parts = id.split(".")
+    let last = "/${parts[parts.len() - 1]}"
+    !line.contains("$last ") && !line.ends_with(last) && unrelated(own, id, hemorrhage.pick.lower(program))
+}
+
+pub fn Plan.owner_runs(mut p: Plan, raw: str) -> bool needs { hemorrhage.plist.Objects, std.sys.Fs } {
+    if p.blind { return true }
+    let id = hemorrhage.pick.lower(raw)
+    if p.alive.lookup(id) is .Some(v) { return v }
+    let parts = id.split(".")
+    let last = parts[parts.len() - 1].clone()
+    let rest: Vec<str> = []
+    for i in 0..parts.len() - 1 { if parts[i].len() >= 4 { rest.push(parts[i].clone()) } }
+    let v = false
+    for i in 0..p.low.len() {
+        if p.low[i].contains(id) {
+            v = true
+        } else if last.len() >= 4 && rest.len() > 0 && p.low[i].contains(last) && has_word(p.low[i], last) {
+            for r in rest { if has_word(p.low[i], r) { v = true } }
+            if v {
+                let program = p.procs.all[i].path.clone()
+                let start = p.procs.all[i].start.clone()
+                if p.other_app(program, start, p.low[i].clone(), id) { v = false }
+            }
+        }
+        if v { break }
+    }
+    p.alive.insert(id, v)
+    v
+}
+
+pub fn cache_owner(home: str, path: str) -> (str, bool) {
+    let root = "$home/Library/"
+    if !path.starts_with(root) { return ("", false) }
+    let f = path[root.len()..path.len()].clone().split("/")
+    if f.len() < 2 || !f[1].contains(".") || f[1].starts_with(".") { return ("", false) }
+    if f[0] == "Caches" { return (f[1].clone(), false) }
+    if f[0] == "Containers" && f.len() > 4 && f[2] == "Data" && f[3] == "Library" && f[4] == "Caches" { return (f[1].clone(), true) }
+    if f[0] == "Group Containers" && f.len() > 2 && (f[2] == "Caches" || (f.len() > 3 && f[2] == "Library" && f[3] == "Caches")) { return (f[1].clone(), true) }
+    ("", false)
+}
+
+fn is_temp_name(name: str) -> bool {
+    let at: u64 = 0
+    while at < name.len() && is_digit(name.byte(at)) { at += 1 }
+    name.starts_with("temp-") || (at > 0 && name[at..name.len()].starts_with("-temp-"))
+}
+
+pub fn partials(home: str, path: str) -> Vec<str> needs { std.sys.Fs } {
+    let (dir, name) = hemorrhage.rules.split_last(path)
+    if dir == "$home/Downloads" && (name.ends_with(".download") || name.ends_with(".crdownload") || name.ends_with(".part")) { return [path.clone()] }
+    if dir == "$home/Library/Caches/Homebrew/downloads" && name.ends_with(".incomplete") { return [path.clone()] }
+    let root = "$home/Library/Caches/"
+    if !path.starts_with(root) { return [] }
+    let f = path[root.len()..path.len()].clone().split("/")
+    if f[0] == "-updater" || !f[0].ends_with("-updater") || f.len() > 3 || (f.len() > 1 && f[1] != "pending") { return [] }
+    if f.len() == 3 { return if is_temp_name(f[2]) { [path.clone()] } else { [] } }
+    let out: Vec<str> = []
+    let from = "$root${f[0]}/pending"
+    for e in entries(from) { if e.kind == std.sys.FileKind.File && is_temp_name(e.name) { out.push("$from/${e.name}") } }
+    out
+}
+
+fn data_base(path: str) -> str {
+    let out = path.clone()
+    for e in ["-wal", "-shm", "-journal"] { if out.ends_with(e) { out = out[0..out.len() - e.len()].clone() } }
+    out
+}
+
+pub fn is_data(path: str) -> bool {
+    let low = hemorrhage.pick.lower(data_base(path))
+    low.ends_with(".db") || low.ends_with(".sqlite") || low.ends_with(".sqlite3")
+}
+
+fn Plan.holds(p: Plan, path: str) -> bool needs { std.sys.Fs } {
+    if p.open.contains(hemorrhage.pick.lower(path)) { return true }
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return true }
+    if real != path && p.open.contains(hemorrhage.pick.lower(real)) { return true }
+    let st = std.sys.Fs.lstat(real) catch { std.sys.IoError { .. } => return true }
+    p.nodes.contains((st.dev, st.inode))
+}
+
+fn Plan.is_open(mut p: Plan, about: str, paths: Vec<str>) -> bool needs { std.sys.Fs } {
+    for x in paths { if p.holds(x) { return true } }
+    if !p.all_open && paths.len() > 0 { let _ = p.unsure.insert(about.clone()) }
+    !p.all_open && paths.len() > 0
+}
+
+fn data_family(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let base = data_base(path)
+    let out: Vec<str> = []
+    for e in ["", "-wal", "-shm"] { if hemorrhage.config.exists("$base$e") { out.push("$base$e") } }
+    out
+}
+
+fn Plan.is_live(mut p: Plan, path: str) -> bool needs { hemorrhage.plist.Objects, std.sys.Fs } {
+    let (id, boxed) = cache_owner(p.home, path)
+    if !id.is_empty() && p.owner_runs(id) { return true }
+    if boxed && p.is_open(path, [path.clone()]) { return true }
+    if is_data(path) && p.is_open(path, data_family(path)) { return true }
+    if !id.is_empty() && !boxed {
+        for e in entries(path) { if e.kind != std.sys.FileKind.Dir && is_data(e.name) && p.is_open(path, data_family("$path/${e.name}")) { return true } }
+    }
+    if path.starts_with("${p.home}/Library/Caches/") && path.ends_with("-updater") && hemorrhage.config.exists("$path/pending") && !can_list("$path/pending") { return true }
+    p.is_open(path, partials(p.home, path))
+}
+
+fn leads_away(h: Hit, trash: bool) -> bool needs { std.sys.Fs } {
+    if h.kind != std.sys.FileKind.Symlink { return false }
+    let near = std.sys.Fs.read_link(h.path) catch { std.sys.IoError { .. } => return true }
+    if hemorrhage.shield.is_critical_path(near) { return true }
+    let to = std.sys.Fs.resolve(h.path) catch { std.sys.IoError { kind, .. } => return !trash || kind.message() != std.sys.IoKind.NotFound.message() }
+    if hemorrhage.shield.is_critical_path(to) { return true }
+    match kind_of(to) {
+        .Some(k) => k == std.sys.FileKind.Other,
+        .None => !trash,
+    }
+}
+
+fn sees_all(home: str) -> bool needs { std.sys.Fs } {
+    for d in ["Library/Safari/LocalStorage", "Library/Mail/V10"] { if hemorrhage.config.is_folder("$home/$d") && entries("$home/$d").len() > 0 { return true } }
+    let fd = std.sys.Fs.open("$home/Library/Messages/chat.db", .Read) catch { std.sys.IoError { .. } => return false }
+    std.sys.Fs.close_quiet(move fd)
+    true
+}
+
+fn is_own_file(path: str) -> bool needs { hemorrhage.mac.Sys } {
+    let f = match hemorrhage.admin.facts(path) {
+        .Some(x) => x,
+        .None => return false,
+    }
+    f.links == 1 && f.owner == hemorrhage.mac.Sys.geteuid()
+}
+
+pub fn is_log_name(name: str) -> bool {
+    let n = if name.ends_with(".gz") { name[0..name.len() - 3].clone() } else { name.clone() }
+    if n.ends_with(".log") { return true }
+    let end = n.len()
+    while end > 0 && is_digit(n.byte(end - 1)) { end -= 1 }
+    end < n.len() && n[0..end].ends_with(".log.")
+}
+
+fn Plan.is_idle_log(mut p: Plan, h: Hit) -> bool needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    if h.kind != std.sys.FileKind.File || !hemorrhage.shield.is_plain(h.path) || !is_log_name(hemorrhage.rules.split_last(h.path).1) { return false }
+    is_own_file(h.path) && !p.is_open(h.path, [h.path.clone()])
+}
+
+fn lives_elsewhere(home: str, label: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if label == "mise cache" { return !(std.sys.Env.var("MISE_CACHE_DIR") ?? "").is_empty() || !hemorrhage.tools.which("mise").is_empty() }
+    let (name, usual) = if label == "Corepack cache" { ("COREPACK_HOME", "$home/.cache/node/corepack") } else if label == "Rust cargo cache" { ("CARGO_HOME", "$home/.cargo") } else if label == "Rustup downloads cache" { ("RUSTUP_HOME", "$home/.rustup") } else { return false }
+    let x = std.sys.Env.var(name) ?? ""
+    if x.is_empty() && label == "Corepack cache" && !hemorrhage.tools.which("corepack").is_empty() {
+        x = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+        usual = "$home/.cache"
+    }
+    while x.len() > 1 && x.ends_with("/") { x = x[0..x.len() - 1].clone() }
+    !x.is_empty() && x != usual
+}
+
+fn Plan.is_covered(p: Plan, path: str) -> bool {
+    if p.above.contains(path) { return true }
+    let dir = path.clone()
+    while dir.len() > 1 {
+        if p.taken.contains(dir) { return true }
+        dir = hemorrhage.rules.split_last(dir).0
+    }
+    false
+}
+
+fn Plan.accepts(mut p: Plan, r: Row, h: Hit) -> bool needs { hemorrhage.plist.Objects, std.sys.Fs } {
+    if r.files && h.kind != std.sys.FileKind.File { return false }
+    if p.is_covered(h.path) || hemorrhage.guard.listed(p.list, h.path) || hemorrhage.shield.is_critical_path(h.path) || !hemorrhage.shield.is_plain(h.path) { return false }
+    if leads_away(h, r.rule == "trash") { return false }
+    if r.rule != "trash" && p.names.protects(p.home, h.path) { return false }
+    if h.path.ends_with("/com.apple.e5rt.e5bundlecache") || hemorrhage.config.exists("${h.path}/com.apple.e5rt.e5bundlecache") { return false }
+    if r.label == "Application Support logs/caches" && hemorrhage.config.exists("${hemorrhage.rules.split_last(h.path).0}/com.apple.e5rt.e5bundlecache") { return false }
+    if r.age > 0 && p.now - changed_at(h.path) < r.age + (if r.rule == "trace" || r.label == "Update package leftovers" { 0 } else { 86400 }) { return false }
+    if r.label == "Update package leftovers" && (changed_at(h.path) <= 0 || changed_at(h.path) > p.now) { return false }
+    !p.is_live(h.path)
+}
+
+pub fn changed_at(path: str) -> i64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return std.i64.MAX / 2 }
+    st.modified.ns / 1000000000
+}
+
+fn Plan.take(mut p: Plan, label: str, h: Hit, alone: bool) {
+    let _ = p.taken.insert(h.path.clone())
+    let dir = hemorrhage.rules.split_last(h.path).0
+    while dir.len() > 1 && !p.above.contains(dir) {
+        let _ = p.above.insert(dir.clone())
+        dir = hemorrhage.rules.split_last(dir).0
+    }
+    if !alone {
+        for i in 0..p.groups.len() {
+            if p.groups[i].label == label {
+                p.groups[i].hits.push(h.clone())
+                return
+            }
+        }
+    }
+    p.groups.push(Group { label: label.clone(), hits: [h.clone()] })
+}
+
+fn lock_alive(p: Plan, dir: str) -> bool needs { std.sys.Fs } {
+    let path = "$dir/SingletonLock"
+    if !hemorrhage.config.exists(path) { return false }
+    let target = std.sys.Fs.read_link(path) catch { std.sys.IoError { .. } => return true }
+    let parts = target.split("-")
+    let pid = std.text.parse_u64(parts[parts.len() - 1]) ?? 0
+    if pid == 0 { return true }
+    p.blind || p.pids.contains("$pid")
+}
+
+fn profile_in_use(p: Plan, dir: str) -> bool needs { std.sys.Fs } {
+    if p.blind || lock_alive(p, dir) { return true }
+    for l in p.held { if l.contains(dir) { return true } }
+    false
+}
+
+fn above_in_use(p: Plan, path: str) -> bool needs { std.sys.Fs } {
+    let dir = hemorrhage.rules.split_last(path).0
+    while dir.len() > p.home.len() && !dir.ends_with("/Application Support") && !dir.ends_with("/Caches") {
+        if profile_in_use(p, dir) { return true }
+        dir = hemorrhage.rules.split_last(dir).0
+    }
+    false
+}
+
+fn has_socket(path: str, depth: u64) -> bool needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => return true }
+    for e in all {
+        if e.kind == std.sys.FileKind.Other { return true }
+        if e.kind == std.sys.FileKind.Dir && depth < 2 && has_socket("$path/${e.name}", depth + 1) { return true }
+    }
+    false
+}
+
+fn mirrored_lock(p: Plan, name: str) -> bool needs { std.sys.Fs } {
+    let top = "${p.home}/Library/Application Support/$name"
+    let level: Vec<str> = [top]
+    for _ in 0..3 {
+        let next: Vec<str> = []
+        for d in level {
+            if profile_in_use(p, d) { return true }
+            for e in entries(d) { if e.kind == std.sys.FileKind.Dir || e.kind == std.sys.FileKind.Symlink { next.push("$d/${e.name}") } }
+        }
+        level = move next
+    }
+    false
+}
+
+fn never_swept(name: str) -> bool {
+    let never: Vec<str> = ["Google", "mbx", "mise", "Homebrew", "com.ardia.browser", "Dew", "com.dewbrowser.macos", "typescript", "TypeScript", "hemorrhage"]
+    never.contains(name)
+}
+
+fn Plan.is_ours_to_keep(p: Plan, path: str) -> bool needs { std.sys.Fs } { hemorrhage.guard.listed(p.list, path) || p.names.protects(p.home, path) }
+
+fn opens_fully(dir: str) -> bool needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return false }
+    if !hemorrhage.config.can_enter(dir) { return false }
+    for e in all { if e.kind == std.sys.FileKind.Dir && !opens_fully("$dir/${e.name}") { return false } }
+    true
+}
+
+fn Plan.is_sealed(mut p: Plan, rule: str) -> bool needs { std.sys.Fs } {
+    if p.memo.lookup("sealed $rule") is .Some(v) { return v }
+    let v = false
+    for r in rows() {
+        if v || r.rule != rule { continue }
+        for h in p.hits(r.path, is_hidden_rule(r.rule)) {
+            if v || h.kind != std.sys.FileKind.Dir || p.is_ours_to_keep(h.path) || hemorrhage.config.exists("${h.path}/com.apple.e5rt.e5bundlecache") { continue }
+            let id = hemorrhage.shield.part_after(h.path, "/Library/Containers/")
+            if rule == "sandbox" && (hemorrhage.shield.is_critical(id) || p.names.keeps(id)) { continue }
+            if rule == "group" && (!group_open(p, h) || hemorrhage.guard.listed(p.list, hemorrhage.rules.split_last(h.path).0)) { continue }
+            v = !opens_fully(h.path)
+        }
+    }
+    p.memo.insert("sealed $rule", v)
+    v
+}
+
+fn Plan.is_after_sealed(mut p: Plan, r: Row) -> bool needs { std.sys.Fs } {
+    let late = r.rule == "group" || r.label == "Handoff clipboard cache"
+    if r.rule != "sandbox" && !late { return false }
+    if !hemorrhage.config.can_enter("${p.home}/Library/Containers") { return true }
+    p.is_sealed("sandbox") || (late && p.is_sealed("group"))
+}
+
+fn sweeps(p: Plan, h: Hit, moved: Vec<str>) -> bool needs { std.sys.Fs } {
+    let name = hemorrhage.rules.split_last(h.path).1
+    if never_swept(name) || h.kind == std.sys.FileKind.Other { return false }
+    let there = std.sys.Fs.resolve(h.path) catch { std.sys.IoError { .. } => h.path.clone() }
+    for m in moved { for x in [h.path.clone(), there.clone()] { if hemorrhage.procs.within(x, m) || hemorrhage.procs.within(m, x) { return false } } }
+    if h.kind == std.sys.FileKind.Dir && has_socket(h.path, 1) { return false }
+    name.contains(".") || !mirrored_lock(p, name)
+}
+
+const MARKERS: str = "Code Cache,GPUCache,DawnCache,GrShaderCache,GraphiteDawnCache,DawnGraphiteCache,DawnWebGPUCache,Crashpad"
+
+fn Plan.free_app(p: Plan, h: Hit, marked: bool) -> bool needs { std.sys.Fs } {
+    let name = hemorrhage.shield.part_after(h.path, "/Library/Application Support/")
+    let dir = "${p.home}/Library/Application Support/$name"
+    if hemorrhage.shield.is_critical(name) || p.names.keeps(name) || p.names.keeps(hemorrhage.pick.lower(name)) || p.names.protects(p.home, dir) || hemorrhage.guard.listed(p.list, dir) { return false }
+    if hemorrhage.config.exists("$dir/com.apple.e5rt.e5bundlecache") { return false }
+    if marked {
+        let any = false
+        for m in MARKERS.split(",") { if hemorrhage.config.there("$dir/$m") { any = true } }
+        if !any { return false }
+    }
+    !profile_in_use(p, dir)
+}
+
+fn free_site(p: Plan, h: Hit) -> bool needs { std.sys.Fs } {
+    if h.kind != std.sys.FileKind.Dir { return false }
+    let (dir, name) = hemorrhage.rules.split_last(h.path)
+    let text = "$name\n"
+    if hemorrhage.config.is_file("$dir/index.txt") {
+        let raw = std.sys.Fs.read_regular_bounded("$dir/index.txt", 16777216) catch { std.sys.IoError { .. } => return false }
+        text.push(std.text.from_utf8_lossy(raw))
+    }
+    for d in ["capcut.com", "photopea.com", "pixlr.com", "docs.google.com", "sheets.google.com", "slides.google.com", "drive.google.com", "mail.google.com", "github.com", "gitlab.com", "codepen.io", "codesandbox.io", "replit.com", "stackblitz.com", "notion.so", "figma.com", "linear.app", "excalidraw.com"] {
+        if text.contains(d) { return false }
+    }
+    !above_in_use(p, h.path)
+}
+
+fn newest_first(mut all: Vec<Hit>) needs { std.sys.Fs } {
+    let times: Map<str, i64> = Map.new()
+    for h in all { times.insert(h.path.clone(), changed_at(h.path)) }
+    all.sort_by { a, b => (times.get(b.path) ?? 0).cmp(times.get(a.path) ?? 0) }
+}
+
+fn has_linked_cache(profile: str) -> bool needs { std.sys.Fs } {
+    for n in ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"] { if kind_of("$profile/$n") is .Some(k) { if k == std.sys.FileKind.Symlink { return true } } }
+    false
+}
+
+fn has_date(path: str) -> bool needs { std.sys.Fs } { changed_at(path) >= 0 && changed_at(path) < std.i64.MAX / 2 }
+
+fn past_newest(mut all: Vec<Hit>, keep: u64) -> Vec<Hit> needs { std.sys.Fs } {
+    for h in all { if !has_date(h.path) { return [] } }
+    newest_first(mut all)
+    let out: Vec<Hit> = []
+    if all.len() <= keep || keep == 0 { return out }
+    let edge = changed_at(all[keep - 1].path)
+    for i in keep..all.len() { if changed_at(all[i].path) < edge { out.push(all[i].clone()) } }
+    out
+}
+
+fn kept_count(name: str, least: u64) -> u64 needs { std.sys.Env } { std.num.max(std.text.parse_u64(std.sys.Env.var(name) ?? "") ?? least, least) }
+
+fn older_builds(all: Vec<Hit>, active: str) -> Vec<Hit> needs { std.sys.Env, std.sys.Fs } {
+    let rest: Vec<Hit> = []
+    for h in all { if h.path != active && (h.kind == std.sys.FileKind.File || h.kind == std.sys.FileKind.Dir) { rest.push(h.clone()) } }
+    past_newest(mut rest, kept_count("MOLE_AI_AGENTS_KEEP", 1))
+}
+
+fn Plan.old_agents(p: Plan, r: Row, move all: Vec<Hit>) -> Vec<Hit> needs { std.sys.Env, std.sys.Fs } {
+    if all.len() < 2 { return [] }
+    let root = hemorrhage.rules.split_last(all[0].path).0
+    let link = if r.label.starts_with("Claude") { "${p.home}/.local/bin/claude" } else if r.label.starts_with("GitHub") { "${p.home}/.local/bin/copilot" } else if root.contains("/agent-cli/") { "${root[0..root.find("/agent-cli/") ?? 0]}/agent-cli/.local/bin/cursor-agent" } else { "${p.home}/.local/bin/cursor-agent" }
+    let active = ""
+    if hemorrhage.config.exists(link) {
+        let target = std.sys.Fs.read_link(link) catch { std.sys.IoError { .. } => return [] }
+        if !target.starts_with("/") { target = "${hemorrhage.rules.split_last(link).0}/$target" }
+        let end = std.sys.Fs.resolve(link) catch { std.sys.IoError { .. } => return [] }
+        let (up, last) = hemorrhage.rules.split_last(target)
+        let real = std.sys.Fs.resolve(up) catch { std.sys.IoError { .. } => return [] }
+        if last.is_empty() || last == "." || last == ".." || !hemorrhage.config.exists(end) || !hemorrhage.config.exists(real) { return [] }
+        for h in all {
+            if h.kind != std.sys.FileKind.File && h.kind != std.sys.FileKind.Dir { continue }
+            let own = std.sys.Fs.resolve(h.path) catch { std.sys.IoError { .. } => return [] }
+            if hemorrhage.procs.within(own, "$real/$last") { active = h.path.clone() }
+        }
+        if active.is_empty() { return [] }
+    }
+    let out: Vec<Hit> = []
+    for h in older_builds(all, active) { if !p.holds(h.path) { out.push(h.clone()) } }
+    out
+}
+
+fn Plan.old_bundles(p: Plan, move all: Vec<Hit>) -> Vec<Hit> needs { std.sys.Env, std.sys.Fs } {
+    let top = "${p.home}/Library/Application Support/Claude"
+    let text = std.sys.Fs.read_regular_bounded("$top/claude-code-vm/.sdk-version", 4096) catch { std.sys.IoError { .. } => return [] }
+    let version = (std.text.from_utf8_lossy(text)).split("\n")[0].trim()
+    if version.is_empty() || !is_digit(version.byte(0)) || version.contains("/") || version.contains("..") { return [] }
+    for root in ["claude-code", "claude-code-vm"] {
+        if !hemorrhage.config.exists("$top/$root") { continue }
+        if !hemorrhage.config.is_folder("$top/$root") || !can_list("$top/$root") { return [] }
+        if kind_of("$top/$root/$version") is .Some(k) { if k != std.sys.FileKind.File && k != std.sys.FileKind.Dir { return [] } } else { return [] }
+    }
+    if all.len() < 2 { return [] }
+    let root = hemorrhage.rules.split_last(all[0].path).0
+    older_builds(all, "$root/$version")
+}
+
+pub fn is_version(name: str) -> bool {
+    for q in name.split(".") {
+        if q.is_empty() || q.len() > 18 { return false }
+        for i in 0..q.len() { if !is_digit(q.byte(i)) { return false } }
+    }
+    true
+}
+
+pub fn version_less(a: str, b: str) -> bool {
+    let x = a.split(".")
+    let y = b.split(".")
+    for i in 0..std.num.max(x.len(), y.len()) {
+        let l = if i < x.len() { std.text.parse_u64(x[i]) ?? 0 } else { 0 }
+        let r = if i < y.len() { std.text.parse_u64(y[i]) ?? 0 } else { 0 }
+        if l != r { return l < r }
+    }
+    false
+}
+
+fn old_versions(all: Vec<Hit>) -> Vec<Hit> needs { std.sys.Fs } {
+    if all.len() == 0 { return [] }
+    let root = hemorrhage.rules.split_last(all[0].path).0
+    if kind_of("$root/Current") is .Some(k) { if k != std.sys.FileKind.Symlink { return [] } } else { return [] }
+    let current = std.sys.Fs.resolve("$root/Current") catch { std.sys.IoError { .. } => return [] }
+    if !hemorrhage.config.is_folder(current) || hemorrhage.rules.split_last(current).0 != root { return [] }
+    if !has_date(current) { return [] }
+    for h in all { if !has_date(h.path) { return [] } }
+    let base = changed_at(current)
+    let best = base
+    for h in all { if h.kind == std.sys.FileKind.Dir { best = std.num.max(best, changed_at(h.path)) } }
+    let out: Vec<Hit> = []
+    for h in all { if h.kind == std.sys.FileKind.Dir && h.path != current && changed_at(h.path) < best { out.push(h.clone()) } }
+    out
+}
+
+fn Plan.old_edge(p: Plan, all: Vec<Hit>) -> Vec<Hit> needs { hemorrhage.plist.Objects, std.sys.Fs } {
+    let have = ""
+    for app in ["/Applications/Microsoft Edge.app", "${p.home}/Applications/Microsoft Edge.app"] {
+        let pool = hemorrhage.plist.Objects.push()
+        let d = hemorrhage.plist.load("$app/Contents/Info.plist")
+        if d != 0 && have.is_empty() { have = hemorrhage.plist.text(hemorrhage.plist.get(d, "CFBundleShortVersionString")) }
+        hemorrhage.plist.Objects.pop(pool)
+    }
+    let names: Vec<str> = []
+    for h in all { if h.kind == std.sys.FileKind.Dir && is_version(hemorrhage.rules.split_last(h.path).1) { names.push(hemorrhage.rules.split_last(h.path).1.clone()) } }
+    if have.is_empty() {
+        if names.len() < 2 { return [] }
+        for n in names { if have.is_empty() || version_less(have, n) { have = n.clone() } }
+    }
+    let out: Vec<Hit> = []
+    for h in all { if names.contains(hemorrhage.rules.split_last(h.path).1) && version_less(hemorrhage.rules.split_last(h.path).1, have) { out.push(h.clone()) } }
+    out
+}
+
+fn is_marked_old(h: Hit, marks: std.json.Value) -> bool {
+    let null: std.json.Value = .Null
+    let v = marks.get(hemorrhage.rules.split_last(h.path).1) ?? null
+    h.kind == std.sys.FileKind.Dir && v.encode() == "true"
+}
+
+fn marks_of(all: Vec<Hit>) -> std.json.Value needs { std.sys.Fs } {
+    let null: std.json.Value = .Null
+    if all.len() == 0 { return null }
+    let raw = std.sys.Fs.read_regular_bounded("${hemorrhage.rules.split_last(all[0].path).0}/.obsolete", 4194304) catch { std.sys.IoError { .. } => return null }
+    std.json.Value.parse_bytes(raw) catch { std.json.Bad { .. } => null.clone() }
+}
+
+fn is_stale_runtime(h: Hit) -> bool needs { std.sys.Fs } {
+    if h.kind != std.sys.FileKind.Dir { return false }
+    let n = hemorrhage.rules.split_last(h.path).1
+    if hemorrhage.config.exists("${h.path}/runtime.json") && (hemorrhage.config.exists("${h.path}/dependencies/node") || hemorrhage.config.exists("${h.path}/dependencies/python")) { return false }
+    if n.starts_with("tmp") || n.starts_with("temp") || n.ends_with(".tmp") || n.starts_with("incomplete") || n.ends_with(".incomplete") || n.ends_with("-incomplete") || n.starts_with("partial") || n.ends_with(".partial") { return true }
+    !hemorrhage.config.exists("${h.path}/runtime.json") && !hemorrhage.config.exists("${h.path}/dependencies")
+}
+
+fn can_list(path: str) -> bool needs { std.sys.Fs } {
+    let _ = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => return false }
+    hemorrhage.config.can_enter(path)
+}
+
+fn bad_stores(all: Vec<Hit>) -> std.Set<str> needs { std.sys.Fs } {
+    let seen: std.Set<str> = std.Set.new()
+    let out: std.Set<str> = std.Set.new()
+    for h in all {
+        let store = hemorrhage.rules.split_last(hemorrhage.rules.split_last(h.path).0).0
+        if !seen.insert(store.clone()) { continue }
+        for e in entries(store) {
+            if e.kind != std.sys.FileKind.Dir { continue }
+            if !can_list("$store/${e.name}") { let _ = out.insert(store.clone()) }
+        }
+    }
+    out
+}
+
+fn chat_of(label: str) -> str {
+    if !label.ends_with(" Service Worker") { return "" }
+    if label.starts_with("Notion") { "notion" } else if label.starts_with("Feishu") || label.starts_with("Lark") { "lark" } else { "" }
+}
+
+fn Plan.has_shut_store(mut p: Plan, who: str) -> bool needs { std.sys.Fs } {
+    if p.memo.lookup("stores $who") is .Some(v) { return v }
+    let v = false
+    for r in rows() {
+        if v || chat_of(r.label) != who || !r.path.ends_with("/CacheStorage/*/*") { continue }
+        for h in p.hits(r.path[0..r.path.len() - 4].clone(), false) {
+            if v || h.kind != std.sys.FileKind.Dir { continue }
+            let all = std.sys.Fs.list(h.path) catch { std.sys.IoError { .. } => {
+                v = true
+                continue
+            } }
+            for e in all { if e.kind == std.sys.FileKind.Dir && !can_list("${h.path}/${e.name}") { v = true } }
+        }
+    }
+    p.memo.insert("stores $who", v)
+    v
+}
+
+fn is_wecom_profile(path: str) -> bool needs { std.sys.Fs } {
+    let name = hemorrhage.shield.part_after(path, "/cefcache/")
+    if name.is_empty() { return true }
+    if name != "Default" {
+        if !name.starts_with("wew_") || name.len() < 5 { return false }
+        for i in 4..name.len() { if !is_digit(name.byte(i)) { return false } }
+    }
+    let dir = "${path[0..(path.find("/cefcache/") ?? 0)]}/cefcache/$name"
+    hemorrhage.config.is_folder("$dir/Cache") || hemorrhage.config.is_folder("$dir/Service Worker/CacheStorage")
+}
+
+fn is_idle_device(h: Hit) -> bool needs { hemorrhage.plist.Objects, std.sys.Fs } {
+    let end = h.path.find("/data/") ?? 0
+    if end == 0 || entries(h.path).len() == 0 { return false }
+    let pool = hemorrhage.plist.Objects.push()
+    defer hemorrhage.plist.Objects.pop(pool)
+    let d = hemorrhage.plist.load("${h.path[0..end]}/device.plist")
+    if d == 0 { return false }
+    let state = hemorrhage.plist.get(d, "state")
+    let dead = hemorrhage.plist.get(d, "isDeleted")
+    h.kind == std.sys.FileKind.Dir && hemorrhage.plist.is_integer(state) && hemorrhage.plist.whole(state) == 1 && (dead == 0 || (hemorrhage.plist.is(dead, "__NSCFBoolean") && hemorrhage.plist.whole(dead) == 0))
+}
+
+fn Plan.simulators_idle(mut p: Plan) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if p.booted < 0 && !hemorrhage.tools.simctl_is_ready() { p.booted = 1 }
+    if p.booted < 0 {
+        let got = hemorrhage.tool.run(["/usr/bin/xcrun", "simctl", "list", "devices", "booted", "-j"], "", 10)
+        p.booted = if got.code == 0 && got.out.contains("\"devices\"") && !got.out.contains("\"udid\"") { 0 } else { 1 }
+    }
+    p.booted == 0
+}
+
+fn group_open(p: Plan, h: Hit) -> bool needs { std.sys.Fs } {
+    let id = hemorrhage.shield.part_after(h.path, "/Library/Group Containers/")
+    if id.is_empty() || id.starts_with(".") || h.kind == std.sys.FileKind.Symlink || id.starts_with("com.apple.") || id.starts_with("group.com.apple.") || id.starts_with("systemgroup.com.apple.") { return false }
+    let short = if id.starts_with("group.") { id[6..id.len()].clone() } else { id.clone() }
+    let top = "${p.home}/Library/Group Containers/$id/"
+    if !h.path.starts_with("${top}Logs/") && !h.path.starts_with("${top}Library/Logs/") && (p.names.keeps(id) || p.names.keeps(short)) { return false }
+    let twin = "${p.home}/Library/Containers/$id"
+    if !hemorrhage.config.exists(twin) { return true }
+    let all = std.sys.Fs.list(twin) catch { std.sys.IoError { .. } => return false }
+    for e in all { if e.name.contains("Safari") || e.name.contains("safari") { return false } }
+    true
+}
+
+fn is_trace(path: str) -> bool {
+    let n = hemorrhage.rules.split_last(path).1
+    if n.len() < 19 || n.len() > 82 { return false }
+    for i in 11..n.len() - 7 {
+        let b = n.byte(i)
+        if !is_digit(b) && !(b >= 'a' && b <= 'z') && !(b >= 'A' && b <= 'Z') { return false }
+    }
+    true
+}
+
+fn is_hidden_rule(rule: str) -> bool {
+    let all: Vec<str> = ["trash", "sandbox", "group", "support", "marked", "hidden", "hour", "booted+"]
+    all.contains(rule)
+}
+
+fn is_untouched(path: str, days: u64) -> bool needs { std.sys.Process } {
+    let got = hemorrhage.tool.run(["/usr/bin/find", path.clone(), "(", "-mmin", "-${days * 1440}", "-o", "(", "-type", "d", "!", "-exec", "/bin/test", "-x", "{}", ";", ")", ")", "-print", "-quit"], "/", 20)
+    got.code == 0 && got.out.is_empty()
+}
+
+fn Plan.app_is_gone(mut p: Plan, id: str) -> bool needs { hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if p.blind { return false }
+    if p.memo.lookup("gone $id") is .Some(v) { return v }
+    let v = has_left(p.home, hemorrhage.pick.lower(id))
+    p.memo.insert("gone $id", v)
+    v
+}
+
+fn has_left(home: str, id: str) -> bool needs { hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let jobs = hemorrhage.system.agent_names(["/Library/LaunchAgents", "$home/Library/LaunchAgents"]) ?? [id.clone()]
+    for j in jobs { if hemorrhage.pick.lower(j) == id { return false } }
+    let all = hemorrhage.apps.copies_in(home, true, 4)
+    if !all.unsure.is_empty() || hemorrhage.apps.has_unread(all) { return false }
+    for a in all.all { if hemorrhage.pick.lower(a.id) == id { return false } }
+    hemorrhage.system.nothing_named(id)
+}
+
+fn Plan.bun_answers(mut p: Plan) -> bool needs { hemorrhage.mac.Sys, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if p.memo.lookup("bun") is .Some(v) { return v }
+    let v = asks_bun()
+    p.memo.insert("bun", v)
+    v
+}
+
+fn asks_bun() -> bool needs { hemorrhage.mac.Sys, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let bun = hemorrhage.tools.which("bun")
+    if bun.is_empty() || hemorrhage.tool.run([bun.clone(), "--version"], "/", 5).code != 0 { return true }
+    let made = hemorrhage.tool.run(["/usr/bin/mktemp", "-d", "-t", "hemorrhage"], "/", 5)
+    let dir = made.out.trim().clone()
+    if made.code != 0 || !dir.starts_with("/") { return false }
+    let got = hemorrhage.tool.Got { code: -1, out: "", err: "" }
+    try {
+        std.sys.Fs.write_atomic("$dir/package.json", std.bytes.of_str("{}\n"))?
+        got = hemorrhage.tool.run([bun.clone(), "pm", "cache"], dir, 5)
+    } catch { std.sys.IoError { .. } => () }
+    let real = std.sys.Fs.resolve(dir) catch { std.sys.IoError { .. } => dir.clone() }
+    let _ = hemorrhage.wipe.destroy(real)
+    let path = got.out.trim()
+    got.code == 0 && path.len() > 1 && path.starts_with("/") && !path.contains("\n")
+}
+
+fn Plan.is_held(mut p: Plan, label: str, sims: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    for r in rows() {
+        if r.label != label { continue }
+        if p.hits(r.path, false).len() > 0 && (p.is_busy(r.apps) || (sims && !p.simulators_idle())) { return true }
+    }
+    false
+}
+
+fn Plan.comes_after_xcode(mut p: Plan, label: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let last = label.starts_with("Expo ") || label.starts_with("Swift package manager ")
+    if !last && !label.starts_with("Android ") && label != "Xcode Interface Builder cache" { return false }
+    if !p.memo.contains("sims") {
+        let sims = p.is_held("Simulator runtime cache", true)
+        p.memo.insert("sims", sims)
+        let design = p.is_held("Xcode Interface Builder cache", false)
+        p.memo.insert("design", design)
+    }
+    (p.memo.get("sims") ?? true) || (last && (p.memo.get("design") ?? true))
+}
+
+fn lists_all(dirs: Vec<str>) -> bool needs { std.sys.Fs } {
+    for d in dirs { if hemorrhage.config.exists(d) && kind_of(d) != .Some(std.sys.FileKind.Symlink) && !can_list(d) { return false } }
+    true
+}
+
+fn Plan.is_shut_group(mut p: Plan, r: Row) -> bool needs { std.sys.Fs } {
+    let who = if r.label.starts_with("Gradle ") { "gradle" } else if r.rule == "idle" { "idle" } else { return false }
+    if p.memo.lookup(who) is .Some(v) { return v }
+    let dirs: Vec<str> = []
+    if who == "gradle" {
+        for x in ["notifications", "daemon", "workers", "caches"] { dirs.push("${p.home}/.gradle/$x") }
+        for h in p.hits("~/.gradle/caches/build-cache-*", false) { if h.kind == std.sys.FileKind.Dir { dirs.push(h.path.clone()) } }
+    } else {
+        let top = "${p.brew}/var/log"
+        dirs.push(top.clone())
+        for e in entries(top) { if e.kind == std.sys.FileKind.Dir { dirs.push("$top/${e.name}") } }
+    }
+    let v = !lists_all(dirs)
+    p.memo.insert(who, v)
+    v
+}
+
+fn is_halted(home: str) -> bool needs { std.sys.Fs } {
+    for x in ["claude-code", "claude-code-vm"] {
+        let dir = "$home/Library/Application Support/Claude/$x"
+        if !hemorrhage.config.there(dir) { continue }
+        if !can_list(dir) { return true }
+        for e in entries(dir) { if is_digit(e.name.byte(0)) && !has_date("$dir/${e.name}") { return true } }
+    }
+    false
+}
+
+fn Plan.choose(mut p: Plan, r: Row, move all: Vec<Hit>, moved: Vec<str>) -> Vec<Hit> needs { hemorrhage.mac.Sys, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if all.len() == 0 { return all }
+    if r.rule == "versions" { return old_versions(all) }
+    if r.rule == "edge" { return p.old_edge(all) }
+    if r.rule == "agent" || r.rule == "desktop" {
+        let old = if r.rule == "agent" { p.old_agents(r, move all) } else { p.old_bundles(move all) }
+        let out: Vec<Hit> = []
+        for h in old { if !p.is_open(h.path, [h.path.clone()]) { out.push(h.clone()) } }
+        return out
+    }
+    if r.rule == "newest2" {
+        let dirs: Vec<Hit> = []
+        for h in all { if h.kind == std.sys.FileKind.Dir { dirs.push(h.clone()) } }
+        return past_newest(mut dirs, kept_count("MOLE_XCODE_DEVICE_SUPPORT_KEEP", 2))
+    }
+    if (r.rule.starts_with("booted") || r.rule == "device") && !p.simulators_idle() { return [] }
+    if (r.rule == "staged" || r.rule == "runtime") && hemorrhage.guard.listed(p.list, hemorrhage.rules.split_last(all[0].path).0) { return [] }
+    if r.rule == "staged" {
+        let root = hemorrhage.rules.split_last(all[0].path).0
+        if (r.path.starts_with("~/.codex/") && hemorrhage.guard.listed(p.list, "${p.home}/.codex")) || p.is_open(root, [root.clone()]) { return [] }
+        let first = "${p.home}/.codex/.tmp/bundled-marketplaces"
+        if r.path.starts_with("~/.codex/.tmp/marketplaces/") && hemorrhage.config.exists(first) && p.is_open(first, [first.clone()]) { return [] }
+    }
+    if r.rule == "machine" && !p.app_is_gone("com.anthropic.claudefordesktop") { return [] }
+    let whole: Vec<str> = ["trash", "group", "hour", "booted+"]
+    if whole.contains(r.rule) && hemorrhage.guard.listed(p.list, hemorrhage.rules.split_last(all[0].path).0) && r.rule != "group" { return [] }
+    if r.rule == "family" {
+        for h in all { if h.kind == std.sys.FileKind.Symlink && is_wecom_profile(h.path) { let _ = p.stopped.insert(r.apps.clone()) } }
+        if p.stopped.contains(r.apps) { return [] }
+    }
+    let broken: std.Set<str> = if r.rule == "worker" { bad_stores(all) } else { std.Set.new() }
+    let near: Vec<str> = []
+    if r.rule == "profile" {
+        let shape = hemorrhage.rules.split_last(r.path).1
+        let start = shape[0..shape.find("*") ?? shape.find("?") ?? shape.len()].clone()
+        for l in p.lines { if l.contains(start) { near.push(l.clone()) } }
+    }
+    let marks: std.json.Value = if r.rule == "obsolete" { marks_of(all) } else { .Null }
+    let known: Map<str, bool> = Map.new()
+    let out: Vec<Hit> = []
+    if r.rule == "caches" {
+        for m in moved { if hemorrhage.config.is_folder(m) && !hemorrhage.config.can_enter(m) { return [] } }
+        all.sort_by { a, b => a.path.cmp(b.path) }
+    }
+    for h in all {
+        let dir = hemorrhage.rules.split_last(h.path).0
+        let name = hemorrhage.rules.split_last(h.path).1
+        if r.rule == "caches" && h.kind != std.sys.FileKind.File && !hemorrhage.config.can_enter(h.path) && !never_swept(name) && !p.is_ours_to_keep(h.path) { return out }
+        let ok = if r.rule == "caches" {
+            sweeps(p, h, moved)
+        } else if r.rule == "logs" {
+            name != "DiagnosticReports" && name != "mole"
+        } else if r.rule == "support" || r.rule == "marked" {
+            let v = known.lookup(dir) ?? p.free_app(h, r.rule == "marked")
+            known.insert(dir.clone(), v)
+            v && h.kind != std.sys.FileKind.Symlink
+        } else if r.rule == "sandbox" {
+            let id = hemorrhage.shield.part_after(h.path, "/Library/Containers/")
+            h.kind != std.sys.FileKind.Symlink && !hemorrhage.shield.is_critical(id) && !p.names.keeps(id)
+        } else if r.rule == "group" {
+            group_open(p, h) && !hemorrhage.guard.listed(p.list, dir)
+        } else if r.rule == "worker" {
+            !broken.contains(hemorrhage.rules.split_last(dir).0) && free_site(p, h)
+        } else if r.rule == "family" {
+            is_wecom_profile(h.path)
+        } else if r.rule == "dew" {
+            hemorrhage.pick.lower(name) != "accounts"
+        } else if r.rule.starts_with("needs ") {
+            hemorrhage.config.exists("${p.home}/Library/Application Support/${r.rule[6..r.rule.len()]}/.")
+        } else if r.rule == "access" {
+            h.kind == std.sys.FileKind.Dir && sees_all(p.home)
+        } else if r.rule == "closed" {
+            h.kind == std.sys.FileKind.File && !p.is_open(h.path, [h.path.clone()])
+        } else if r.rule == "idle" {
+            p.is_idle_log(h)
+        } else if r.rule == "package" {
+            let n = hemorrhage.pick.lower(name)
+            n.ends_with(".zip") || n.ends_with(".dmg") || n.ends_with(".pkg")
+        } else if r.rule == "completions" {
+            name != "completions"
+        } else if r.rule == "obsolete" {
+            is_marked_old(h, marks)
+        } else if r.rule == "profile" {
+            h.kind == std.sys.FileKind.Dir && !p.blind && p.now - changed_at(h.path) > 7200 && !p.holds(h.path) && !runs(p.procs, near, "@${if h.path.starts_with("/private/") { h.path[8..h.path.len()].clone() } else { h.path.clone() }}")
+        } else if r.rule == "trace" {
+            is_trace(h.path) && is_own_file(h.path) && changed_at(h.path) > 0 && changed_at(h.path) <= p.now
+        } else if r.rule == "runtime" {
+            is_stale_runtime(h)
+        } else if r.rule == "hour" {
+            h.kind != std.sys.FileKind.Symlink && p.now - changed_at(h.path) >= 3660
+        } else if r.rule == "machine" {
+            h.kind == std.sys.FileKind.Dir && entries(h.path).len() > 0 && can_list("${p.home}/Library/Caches") && is_untouched(h.path, 7)
+        } else if r.rule == "staged" {
+            h.kind == std.sys.FileKind.Dir || r.files
+        } else if r.rule == "folders" {
+            h.kind == std.sys.FileKind.Dir
+        } else if r.rule == "device" {
+            is_idle_device(h)
+        } else if r.rule == "hidden" || r.rule == "booted+" {
+            h.kind != std.sys.FileKind.Symlink
+        } else if r.label == "Corepack cache" {
+            name == "v1" || hemorrhage.tools.which("corepack").is_empty()
+        } else if r.label.starts_with("Playwright MCP") {
+            !above_in_use(p, h.path) && !has_linked_cache(hemorrhage.rules.split_last(dir).0)
+        } else {
+            true
+        }
+        if ok { out.push(h.clone()) }
+    }
+    out
+}
+
+pub fn is_broad(home: str, root: str) -> bool {
+    if !root.starts_with("/") || !hemorrhage.shield.is_plain(root) || root.contains("/../") || root.ends_with("/..") || root.contains("/./") || root.ends_with("/.") || root.contains("//") { return true }
+    let own: Vec<str> = ["", home.clone(), "$home/Library", "$home/Library/Caches", "$home/.cache"]
+    own.contains(if root.ends_with("/") { root[0..root.len() - 1].clone() } else { root.clone() })
+}
+
+fn moved_roots(home: str) -> Option<Vec<str>> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = ["$home/Library/Caches/deno"]
+    if hemorrhage.config.exists(out[0]) { out.push(std.sys.Fs.resolve(out[0]) catch { std.sys.IoError { .. } => return .None }) }
+    let deno = std.sys.Env.var("DENO_DIR") ?? ""
+    if !deno.is_empty() && is_broad(home, deno) { return .None }
+    for v in ["DENO_DIR", "CARGO_HOME", "RUSTUP_HOME"] {
+        let x = std.sys.Env.var(v) ?? ""
+        if !x.starts_with("/") { continue }
+        while x.len() > 1 && x.ends_with("/") { x = x[0..x.len() - 1].clone() }
+        out.push(x.clone())
+        out.push(std.sys.Fs.resolve(x) catch { std.sys.IoError { .. } => continue })
+    }
+    .Some(out)
+}
+
+fn say_all() -> Map<str, str> needs { std.sys.Process } {
+    let out: Map<str, str> = Map.new()
+    let got = hemorrhage.tool.run(["/bin/ps", "-axo", "pid=,args="], "/", 10)
+    if got.code != 0 { return out }
+    for l in got.out.split("\n") {
+        let x = l.trim()
+        let at = x.find(" ") ?? 0
+        if at > 0 { out.insert(x[0..at].clone(), x[at + 1..x.len()].trim().clone()) }
+    }
+    out
+}
+
+fn root_shows(text: str) -> bool {
+    let all = "\n$text\n"
+    all.contains("\np1\n") && all.contains("\nu0\n")
+}
+
+fn number(text: str, base: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..std.num.min(text.len(), 16) {
+        let b = text.byte(i)
+        let d = if is_digit(b) { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { return 0 }
+        out = out.wrapping_mul(base).wrapping_add(d.to_u64())
+    }
+    out
+}
+
+fn all_files(home: str, mut open: std.Set<str>, mut nodes: std.Set<(u64, u64)>) -> bool needs { hemorrhage.procs.Kernel, std.sys.Fs, std.sys.Process } {
+    let a = hemorrhage.admin.of(home, hemorrhage.tools.is_real_home(home))
+    let list: Vec<str> = ["/usr/bin/env", "LC_ALL=en_US.UTF-8", "/usr/sbin/lsof", "-nP", "-F", "punDi"]
+    let got = hemorrhage.tool.run(list, "/", 20)
+    let whole = got.code == 0 && root_shows(got.out)
+    if !whole && a.ready() {
+        let more = a.run(list, 30)
+        if more.code == 0 && root_shows(more.out) {
+            got = more
+            whole = true
+        }
+    }
+    let disk: u64 = 0
+    for l in got.out.split("\n") {
+        if l.starts_with("f") {
+            disk = 0
+        } else if l.starts_with("D0x") {
+            disk = number(l[3..l.len()].clone(), 16)
+        } else if l.starts_with("i") {
+            let node = number(l[1..l.len()].clone(), 10)
+            if disk > 0 && node > 2 { let _ = nodes.insert((disk, node)) }
+        } else if l.starts_with("n/") {
+            mark_open(mut open, l[1..l.len()].clone())
+            if l.contains("\\") { mark_open(mut open, l[1..l.len()].clone().replace("\\\\", "\\")) }
+        }
+    }
+    whole && got.err.trim().is_empty()
+}
+
+fn mark_open(mut open: std.Set<str>, f: str) {
+    let at = hemorrhage.pick.lower(f)
+    while at.len() > 1 && !open.contains(at) {
+        let _ = open.insert(at.clone())
+        at = hemorrhage.rules.split_last(at).0
+    }
+}
+
+fn brew_home() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let at = hemorrhage.tools.which("brew")
+    if at.is_empty() { return "" }
+    let out = hemorrhage.tools.brew_says(at, "--prefix")
+    if out.len() < 2 { return "" }
+    let logs = std.sys.Fs.resolve("$out/var/log") catch { std.sys.IoError { .. } => return "" }
+    if logs == "$out/var/log" { out } else { "" }
+}
+
+pub fn begin(home: str, list: Vec<str>, now: i64) -> Plan needs { hemorrhage.procs.Kernel, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let procs = hemorrhage.procs.snapshot(true)
+    let said = say_all()
+    let shown = procs.all.len()
+    procs.add_missing(said)
+    let lines: Vec<str> = []
+    let low: Vec<str> = []
+    for q in procs.all {
+        let l = q.path.clone()
+        if !q.ours || !q.name.starts_with("hemorrhage") {
+            l.push(" ${q.name}")
+            for a in q.args { l.push(" $a") }
+            if q.args.len() == 0 { l.push(" ${said.get("${q.pid}") ?? ""}") }
+        }
+        low.push(hemorrhage.pick.lower(l))
+        lines.push(move l)
+    }
+    let open: std.Set<str> = std.Set.new()
+    for f in procs.files { mark_open(mut open, f) }
+    for q in procs.all { mark_open(mut open, q.folder) }
+    let nodes: std.Set<(u64, u64)> = std.Set.new()
+    let all_open = all_files(home, mut open, mut nodes)
+    let held: Vec<str> = []
+    for l in lines { if l.contains("--user-data-dir") { held.push(l.clone()) } }
+    let tmp = std.sys.Fs.resolve(hemorrhage.tool.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], "/", 5).out.trim()) catch { std.sys.IoError { .. } => "" }
+    if !tmp.starts_with("/private/var/folders/") || !tmp.ends_with("/T") { tmp = "" }
+    let cache = if tmp.is_empty() { "" } else { "${tmp[0..tmp.len() - 2]}/C" }
+    let brew = brew_home()
+    if !hemorrhage.tools.is_real_home(home) {
+        tmp = ""
+        cache = ""
+        brew = ""
+    }
+    let pids: std.Set<str> = std.Set.new()
+    for q in procs.all { let _ = pids.insert("${q.pid}") }
+    said.for_each { k, _ => let _ = pids.insert(k.clone()) }
+    let blind = said.len() < 5 || shown < 5
+    Plan { home: home.clone(), list: list.clone(), now, names: hemorrhage.shield.names(), procs: move procs, lines: move lines, low: move low, tmp, cache, brew, open: move open, nodes: move nodes, held: move held, memo: Map.new(), halted: is_halted(home), all_open, blind, unsure: std.Set.new(), taken: std.Set.new(), above: std.Set.new(), busy: Map.new(), shut: [], alive: Map.new(), pids: move pids, ids: Map.new(), booted: -1, groups: [], stopped: std.Set.new(), only: std.Set.new() }
+}
+
+pub fn Plan.fill(mut p: Plan, stages: bool) needs { hemorrhage.mac.Sys, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let known = moved_roots(p.home)
+    let lost = known.is_none()
+    let moved = known ?? []
+    let uv = !hemorrhage.tools.which("uv").is_empty()
+    let late = false
+    for r in rows() {
+        if r.label == "Leaked browser profiles" { late = true }
+        if (late && p.halted) || (p.only.len() > 0 && !p.only.contains(r.label)) { continue }
+        if (r.path.starts_with("/Applications/") && !stages) || (uv && r.label == "uv cache") || (lost && r.rule == "caches") || lives_elsewhere(p.home, r.label) { continue }
+        let all = p.hits(r.path, is_hidden_rule(r.rule))
+        if all.len() == 0 || (r.label == "Orphaned bun cache" && !p.bun_answers()) || p.comes_after_xcode(r.label) { continue }
+        if p.is_after_sealed(r) { continue }
+        if !chat_of(r.label).is_empty() && p.has_shut_store(chat_of(r.label)) || p.is_shut_group(r) { continue }
+        if p.is_busy(r.apps) {
+            let who = blocker(p, r.apps)
+            let fresh = !who.is_empty()
+            for x in p.shut { if hemorrhage.pick.lower(x) == hemorrhage.pick.lower(who) { fresh = false } }
+            if fresh { p.shut.push(who) }
+            continue
+        }
+        for h in p.choose(r, move all, moved) {
+            if p.accepts(r, h) && hemorrhage.admin.can_drop(h.path) { p.take(r.label, h, r.rule == "caches" || r.rule == "logs") }
+        }
+    }
+}
+
+fn shared_base(hits: Vec<Hit>) -> str {
+    let base = hemorrhage.rules.split_last(hits[0].path).0
+    for h in hits { while !hemorrhage.procs.within(base, h.path) { base = hemorrhage.rules.split_last(base).0 } }
+    base
+}
+
+pub fn Plan.items(p: Plan) -> Vec<hemorrhage.scan.Item> needs { hemorrhage.mac.Sys } {
+    let out: Vec<hemorrhage.scan.Item> = []
+    for g in p.groups {
+        let base = shared_base(g.hits)
+        if base.len() < 2 { continue }
+        if hemorrhage.scan.place(.Cache, g.label, base) is .Some(found) {
+            let it = found.clone()
+            for h in g.hits { it.picks.push("${h.path[base.len() + 1..h.path.len()]}${if h.kind == std.sys.FileKind.Dir { "/" } else { "" }}") }
+            out.push(move it)
+        }
+    }
+    out
+}
+
+pub fn Plan.still(p: Plan, mut items: Vec<hemorrhage.scan.Item>) {
+    for i in 0..items.len() {
+        if items[i].kind != hemorrhage.rules.Kind.Cache || items[i].group == PROJECT || !items[i].why.is_empty() { continue }
+        if items[i].run.len() > 0 {
+            if !items[i].apps.is_empty() && (p.blind || runs(p.procs, p.lines, items[i].apps)) { items[i].why = "in use now" }
+            continue
+        }
+        let kept: Vec<str> = []
+        for k in items[i].picks { if p.taken.contains("${items[i].path}/${if k.ends_with("/") { k[0..k.len() - 1].clone() } else { k.clone() }}") { kept.push(k.clone()) } }
+        if kept.len() == 0 { items[i].why = "in use now" }
+        items[i].picks = move kept
+    }
+}
+
+pub const PROJECT: str = "project cache"
+pub const BYTECODE: str = "Python bytecode cache"
+
+pub fn stops_projects(items: Vec<hemorrhage.scan.Item>) -> bool {
+    for it in items { if it.group == PROJECT && it.what == BYTECODE && it.flags & hemorrhage.scan.UNREAD != 0 { return true } }
+    false
+}
+
+pub fn merge(home: str, names: hemorrhage.shield.Names, list: Vec<str>, git: str, move items: Vec<hemorrhage.scan.Item>) -> Vec<hemorrhage.scan.Item> needs { hemorrhage.mac.Sys, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let out: Vec<hemorrhage.scan.Item> = []
+    let loose: Vec<hemorrhage.scan.Item> = []
+    let paths: Vec<str> = []
+    let shut = stops_projects(items)
+    for it in move items {
+        if it.group == PROJECT && shut { continue }
+        if it.group != PROJECT {
+            out.push(it)
+        } else if it.flags & (hemorrhage.scan.HAS_GIT | hemorrhage.scan.UNREAD) == 0 {
+            let path = it.shown()
+            if names.protects(home, path) || hemorrhage.guard.listed(list, path) || is_data(path) || !hemorrhage.admin.can_drop(path) || hemorrhage.shield.is_critical_path(path) || !hemorrhage.shield.is_plain(path) { continue }
+            if path.ends_with("/com.apple.e5rt.e5bundlecache") || hemorrhage.config.exists("$path/com.apple.e5rt.e5bundlecache") { continue }
+            paths.push(move path)
+            loose.push(it)
+        }
+    }
+    let why = hemorrhage.guard.git_says(paths, git)
+    let kept: std.Set<str> = std.Set.new()
+    for i in 0..paths.len() { if paths[i].ends_with("/.dart_tool") && why[i].is_empty() { let _ = kept.insert(hemorrhage.rules.split_last(paths[i]).0.clone()) } }
+    let known: Map<str, (bool, bool)> = Map.new()
+    let at: Map<str, u64> = Map.new()
+    for i in 0..loose.len() {
+        if !why[i].is_empty() { continue }
+        let it = loose[i]
+        if it.what == hemorrhage.scan.FLUTTER && paths[i].ends_with("/build") && !kept.contains(it.path) { continue }
+        let top = hemorrhage.guard.owner(home, "${it.path}/x", mut known)
+        let key = "${it.what}\n$top"
+        let k = at.get(key) ?? out.len()
+        if k == out.len() {
+            if hemorrhage.scan.place(.Cache, it.what, top) is .Some(found) {
+                let one = found.clone()
+                one.group = PROJECT.clone()
+                at.insert(key, k)
+                out.push(move one)
+            } else {
+                continue
+            }
+        }
+        out[k].bytes += it.bytes
+        out[k].kept += it.kept
+        out[k].files += it.files
+        out[k].newest = std.num.max(out[k].newest, it.newest)
+        let rel = if it.path == top { "" } else { "${it.path[top.len() + 1..it.path.len()]}/" }
+        for x in it.picks { out[k].picks.push("$rel$x") }
+    }
+    for i in 0..out.len() {
+        if out[i].what != hemorrhage.scan.FLUTTER || out[i].group != PROJECT { continue }
+        let first: Vec<str> = []
+        let rest: Vec<str> = []
+        for x in out[i].picks { if "/$x".ends_with("/build/") { first.push(x.clone()) } else { rest.push(x.clone()) } }
+        for x in rest { first.push(x.clone()) }
+        out[i].picks = move first
+    }
+    out
+}

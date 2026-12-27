@@ -1,0 +1,24 @@
+namespace hemorrhage.trash
+
+fn free_name(home: str, name: str) -> str needs { std.sys.Fs } {
+    let to = "$home/.Trash/$name"
+    let n: u64 = 1
+    while hemorrhage.config.exists(to) {
+        n += 1
+        to = "$home/.Trash/$name $n"
+    }
+    to
+}
+
+pub fn send(home: str, real: bool, path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if !hemorrhage.config.exists(path) { return false }
+    if real && hemorrhage.config.exists("/usr/bin/trash") {
+        let got = hemorrhage.tool.run(["/usr/bin/trash", path.clone()], "/", 120)
+        if !hemorrhage.config.exists(path) { return got.code == 0 }
+    }
+    try {
+        std.sys.Fs.make_dir_all("$home/.Trash")?
+        std.sys.Fs.rename(path, free_name(home, hemorrhage.rules.split_last(path).1))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}

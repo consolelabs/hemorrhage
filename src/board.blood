@@ -1,0 +1,131 @@
+namespace hemorrhage.board
+
+pub shareable extern service Board {
+    fn host() -> u32 = "mach_host_self"
+    fn task() -> u32 = "task_self_trap"
+    fn cores(host: u32, kind: i32, mut n: Slot, mut addr: hemorrhage.procs.Size, mut count: Slot) -> i32 = "host_processor_info"
+    fn vm(host: u32, kind: i32, @ptr mut out: [u8], mut count: Slot) -> i32 = "host_statistics64"
+    fn give_back(task: u32, addr: u64, bytes: u64) -> i32 = "vm_deallocate"
+    fn copy(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memcpy"
+    fn byname(@ptr name: [u8], @ptr mut out: [u8], mut size: hemorrhage.procs.Size, @ptr new: [u8], len: u64) -> i32 = "sysctlbyname"
+    fn mounts(@ptr mut out: [u8], bytes: i32, flags: i32) -> i32 = "getfsstat"
+    fn matching(@ptr name: [u8]) -> u64 = "IOServiceMatching"
+    fn first(port: u32, want: u64) -> u32 = "IOServiceGetMatchingService"
+    fn each(port: u32, want: u64, mut it: Slot) -> i32 = "IOServiceGetMatchingServices"
+    fn next(it: u32) -> u32 = "IOIteratorNext"
+    fn facts(entry: u32, mut out: hemorrhage.procs.Size, alloc: u64, options: u32) -> i32 = "IORegistryEntryCreateCFProperties"
+    fn free(entry: u32) -> i32 = "IOObjectRelease"
+    fn open(entry: u32, task: u32, kind: u32, mut link: Slot) -> i32 = "IOServiceOpen"
+    fn close(link: u32) -> i32 = "IOServiceClose"
+    fn call(link: u32, what: u32, @ptr given: [u8], bytes: u64, @ptr mut out: [u8], mut size: hemorrhage.procs.Size) -> i32 = "IOConnectCallStructMethod"
+    fn release(o: u64) = "CFRelease"
+}
+
+@repr(C)
+pub struct Slot { n: u32 }
+
+fn c(s: str) -> std.Vec<u8> { std.bytes.of_str("$s\0") }
+
+pub fn raw(name: str, most: u64) -> Vec<u8> needs { Board } {
+    let buf: Vec<u8> = std.Vec.filled(most, 0u8)
+    let size = hemorrhage.procs.Size { n: most }
+    let none: Vec<u8> = []
+    if Board.byname(c(name), mut buf, mut size, none, 0) != 0 { return [] }
+    buf.truncate(std.num.min(size.n, most))
+    buf
+}
+
+pub fn number(name: str) -> u64 needs { Board } {
+    let b = raw(name, 8)
+    if b.len() == 8 { std.bytes.load_u64_le(b, 0) } else if b.len() == 4 { std.bytes.load_u32_le(b, 0).to_u64() } else { 0 }
+}
+
+pub fn text(name: str) -> str needs { Board } {
+    let b = raw(name, 256)
+    let n: u64 = 0
+    while n < b.len() && b[n] != 0 { n += 1 }
+    std.text.from_utf8_lossy(b.view_of()[0..n])
+}
+
+pub fn ticks() -> Vec<(u64, u64)> needs { Board } {
+    let out: Vec<(u64, u64)> = []
+    let n = Slot { n: 0 }
+    let count = Slot { n: 0 }
+    let addr = hemorrhage.procs.Size { n: 0 }
+    if Board.cores(Board.host(), 2, mut n, mut addr, mut count) != 0 || addr.n == 0 { return out }
+    let bytes = count.n.to_u64() * 4
+    let buf: Vec<u8> = std.Vec.filled(bytes, 0u8)
+    let _ = Board.copy(mut buf, addr.n, bytes)
+    let _ = Board.give_back(Board.task(), addr.n, bytes)
+    for i in 0..n.n.to_u64() {
+        if i * 16 + 16 > bytes { break }
+        let part: Vec<u64> = []
+        for k in 0..4 { part.push(std.bytes.load_u32_le(buf, i * 16 + k * 4).to_u64()) }
+        out.push((part[0] + part[1] + part[3], part[2]))
+    }
+    out
+}
+
+pub fn vm_pages() -> Vec<u8> needs { Board } {
+    let buf: Vec<u8> = std.Vec.filled(512u64, 0u8)
+    let count = Slot { n: 104 }
+    if Board.vm(Board.host(), 4, mut buf, mut count) != 0 { return [] }
+    buf
+}
+
+pub fn facts_of(name: str) -> Vec<u64> needs { Board } {
+    let out: Vec<u64> = []
+    let it = Slot { n: 0 }
+    if Board.each(0, Board.matching(c(name)), mut it) != 0 { return out }
+    loop {
+        let e = Board.next(it.n)
+        if e == 0 { break }
+        let d = hemorrhage.procs.Size { n: 0 }
+        if Board.facts(e, mut d, 0, 0) == 0 && d.n != 0 { out.push(d.n) }
+        let _ = Board.free(e)
+    }
+    let _ = Board.free(it.n)
+    out
+}
+
+pub fn drop_all(all: Vec<u64>) needs { Board } { for d in all { Board.release(d) } }
+
+pub struct Smc { link: u32 }
+
+pub fn smc() -> Smc needs { Board } {
+    let e = Board.first(0, Board.matching(c("AppleSMC")))
+    if e == 0 { return Smc { link: 0 } }
+    let link = Slot { n: 0 }
+    let ok = Board.open(e, Board.task(), 0, mut link) == 0
+    let _ = Board.free(e)
+    Smc { link: if ok { link.n } else { 0 } }
+}
+
+fn ask(s: Smc, given: Vec<u8>) -> Vec<u8> needs { Board } {
+    let out: Vec<u8> = std.Vec.filled(80u64, 0u8)
+    let size = hemorrhage.procs.Size { n: 80 }
+    if Board.call(s.link, 2, given, 80, mut out, mut size) != 0 || out[40] != 0 { return [] }
+    out
+}
+
+pub fn Smc.read(s: Smc, key: str) -> f64 needs { Board } {
+    if s.link == 0 { return 0.0 }
+    let k = std.bytes.of_str(key)
+    let q: Vec<u8> = std.Vec.filled(80u64, 0u8)
+    for i in 0..4 { q[i] = k[3 - i] }
+    q[42] = 9
+    let about = ask(s, q)
+    if about.len() == 0 { return 0.0 }
+    for i in 28..32 { q[i] = about[i] }
+    q[42] = 5
+    let got = ask(s, q)
+    if got.len() == 0 { return 0.0 }
+    let bytes = std.bytes.load_u32_le(about, 28)
+    let kind = std.bytes.load_u32_le(about, 32)
+    if kind == 1718383648 && bytes == 4 { return std.f32.from_bits(std.bytes.load_u32_le(got, 48)).to_f64() }
+    if kind == 1718641970 { return (got[48].to_f64() * 256.0 + got[49].to_f64()) / 4.0 }
+    if bytes == 1 { return got[48].to_f64() }
+    0.0
+}
+
+pub fn Smc.done(s: Smc) needs { Board } { if s.link != 0 { let _ = Board.close(s.link) } }

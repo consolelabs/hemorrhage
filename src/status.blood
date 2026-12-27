@@ -1,0 +1,476 @@
+namespace hemorrhage.status
+
+pub struct Card { name: str, lines: Vec<str> }
+
+@derive(Copy)
+pub struct Taste { hidden: bool, cores: u64 }
+
+const LABEL: u64 = 8
+
+fn percent(x: f64) -> str { hemorrhage.screen.before("${hemorrhage.vitals.fixed(x, 1)}%", 6) }
+
+fn row(l: hemorrhage.screen.Look, name: str, value: str) -> str { "${l.gray(hemorrhage.screen.pad(name, LABEL))}$value" }
+
+pub const SETTLED: f64 = 0.9
+
+pub struct Flow { past: Vec<hemorrhage.vitals.Snap>, t: f64 }
+
+pub fn flowing(was: f64, now: f64, t: f64) -> (f64, f64) {
+    let left = 1.0 - std.num.clamp(t / 0.35, 0.0, 1.0)
+    let level = now + (was - now) * left * left * left
+    let dried = now + (was - now) * (1.0 - std.num.clamp((t - 0.25) / (SETTLED - 0.25), 0.0, 1.0))
+    (level, std.num.max(level, dried))
+}
+
+fn Flow.core(o: Flow, i: u64) -> f64 { if o.past.len() > 0 && i < o.past[0].cpu.per_core.len() { o.past[0].cpu.per_core[i] } else { 0.0 } }
+
+fn Flow.disk(o: Flow, i: u64) -> f64 { if o.past.len() > 0 && i < o.past[0].disks.len() { o.past[0].disks[i].used_percent } else { 0.0 } }
+
+fn share_of(part: u64, all: u64) -> f64 { part.to_f64() * 100.0 / std.num.max(all, 1).to_f64() }
+
+fn gauge(l: hemorrhage.screen.Look, name: str, part: f64, was: f64, t: f64, hot: bool, wide: u64, tail: str) -> str {
+    let spare = wide.to_i64() - LABEL.to_i64() - 2 - std.num.max(hemorrhage.screen.cells(tail), 6).to_i64()
+    let bar = std.num.clamp(std.num.min(spare, wide.to_i64() - 26), 6, 16).to_u64()
+    let room = std.num.max(wide.to_i64() - LABEL.to_i64() - bar.to_i64() - 2, 4).to_u64()
+    let (level, dried) = flowing(was / 100.0, part / 100.0, t)
+    let text = hemorrhage.screen.clip(tail, room)
+    row(l, name, "${l.blood(level, dried, bar)}  ${if hot { l.red(text) } else { text }}")
+}
+
+pub fn fit(parts: Vec<str>, room: u64) -> str {
+    let out = ""
+    for p in parts {
+        let next = if out.is_empty() { p.clone() } else { "$out, $p" }
+        if !out.is_empty() && hemorrhage.screen.cells(next) > room { continue }
+        out = next
+    }
+    hemorrhage.screen.clip(out, room)
+}
+
+fn cpu_card(l: hemorrhage.screen.Look, s: hemorrhage.vitals.Snap, o: Flow, wide: u64, cores: u64) -> Card {
+    let c = s.cpu
+    let out: Vec<str> = [gauge(l, "total", c.usage, if o.past.len() > 0 { o.past[0].cpu.usage } else { 0.0 }, o.t, c.usage >= 85.0, wide, percent(c.usage))]
+    let order: Vec<u64> = []
+    for i in 0..c.per_core.len() { order.push(i) }
+    order.sort_by { a, b => if c.per_core[a] == c.per_core[b] { a.cmp(b) } else { (c.per_core[b] * 10.0).to_u64().cmp((c.per_core[a] * 10.0).to_u64()) } }
+    let most = if cores == 0 { order.len() } else { std.num.min(cores, order.len()) }
+    for k in 0..most {
+        let u = c.per_core[order[k]]
+        out.push(gauge(l, "core ${order[k] + 1}", u, o.core(order[k]), o.t, u >= 85.0, wide, percent(u)))
+    }
+    let kinds = if c.p_core_count > 0 { "${c.p_core_count}P+${c.e_core_count}E" } else { "${c.logical_cpu} cores" }
+    out.push(row(l, "load", hemorrhage.screen.clip("${hemorrhage.vitals.fixed(c.load1, 2)}  ${hemorrhage.vitals.fixed(c.load5, 2)}  ${hemorrhage.vitals.fixed(c.load15, 2)}  $kinds", wide - LABEL)))
+    Card { name: "cpu", lines: out }
+}
+
+fn short_size(n: u64) -> str { hemorrhage.vitals.binary(n, 1, "", false) }
+
+fn memory_card(l: hemorrhage.screen.Look, s: hemorrhage.vitals.Snap, o: Flow, wide: u64) -> Card {
+    let m = s.memory
+    let free = share_of(m.available, m.total)
+    let was = (0.0f64, 0.0f64, 0.0f64)
+    if o.past.len() > 0 {
+        let b = o.past[0].memory
+        was = (b.used_percent, share_of(b.available, b.total), share_of(b.swap_used, b.swap_total))
+    }
+    let out: Vec<str> = [
+        gauge(l, "used", m.used_percent, was.0, o.t, m.used_percent >= 85.0, wide, percent(m.used_percent)),
+        gauge(l, "free", free, was.1, o.t, false, wide, percent(free)),
+    ]
+    let has_swap = m.swap_total > 0
+    if has_swap {
+        let part = share_of(m.swap_used, m.swap_total)
+        out.push(gauge(l, "swap", part, was.2, o.t, part >= 85.0, wide, if wide < 46 { percent(part) } else { "${percent(part)}  ${short_size(m.swap_used)}/${short_size(m.swap_total)}" }))
+    }
+    let cache = if m.cached > 0 { ", ${short_size(m.cached)} cache" } else { "" }
+    out.push(row(l, "total", hemorrhage.screen.clip("${short_size(m.used)} of ${short_size(m.total)}$cache", wide - LABEL)))
+    if m.pressure == "warn" || m.pressure == "critical" { out.push(row(l, "state", l.red(m.pressure))) }
+    Card { name: "memory", lines: out }
+}
+
+pub fn rate(x: f64) -> str { if x < 0.01 { "0 MB/s" } else { "${hemorrhage.vitals.fixed(x, if x < 1.0 { 2 } else if x < 10.0 { 1 } else { 0 })} MB/s" } }
+
+fn whole_size(n: u64) -> str { hemorrhage.vitals.binary(n, 0, "", false) }
+
+fn disk_card(l: hemorrhage.screen.Look, s: hemorrhage.vitals.Snap, o: Flow, wide: u64) -> Card {
+    let out: Vec<str> = []
+    let inner: u64 = 0
+    let outer: u64 = 0
+    for d in s.disks { if d.external { outer += 1 } else { inner += 1 } }
+    let a: u64 = 0
+    let b: u64 = 0
+    for d in s.disks {
+        let name = ""
+        if d.external {
+            b += 1
+            name = if outer > 1 { "ext $b" } else { "ext" }
+        } else {
+            a += 1
+            name = if inner > 1 { "disk $a" } else { "disk" }
+        }
+        let free = d.total - std.num.min(d.used, d.total)
+        out.push(gauge(l, name, d.used_percent, o.disk(a + b - 1), o.t, d.used_percent >= 85.0, wide, "${whole_size(d.used)} used, ${whole_size(free)} free"))
+        if d.smart_status == "failing" { out.push(row(l, "health", l.red("failing, back up now"))) }
+    }
+    if s.disks.len() == 1 {
+        let d = s.disks[0]
+        let extra = if d.purgeable > 0 { ", ${whole_size(d.purgeable)} purgeable" } else { "" }
+        out.push(row(l, "total", hemorrhage.screen.clip("${whole_size(d.total)} ${hemorrhage.screen.caps(d.fstype)}$extra", wide - LABEL)))
+    }
+    out.push(row(l, "i/o", hemorrhage.screen.clip("read ${rate(s.disk_io.read_rate).replace(" MB/s", "")}, write ${rate(s.disk_io.write_rate)}", wide - LABEL)))
+    Card { name: "disk", lines: out }
+}
+
+fn power_card(l: hemorrhage.screen.Look, s: hemorrhage.vitals.Snap, o: Flow, wide: u64, full: bool) -> Card {
+    let t = s.thermal
+    let out: Vec<str> = []
+    if !full { return Card { name: "power", lines: [l.gray("checking")] } }
+    let more: Vec<str> = []
+    if s.batteries.len() == 0 {
+        if t.system_power > 0.0 { out.push(row(l, "draw", "${hemorrhage.vitals.fixed(t.system_power, 1)}W")) }
+        if t.fan_speed > 0 { out.push(row(l, "fans", "${hemorrhage.view.grouped(t.fan_speed)} rpm")) }
+        out.push(l.gray("no battery"))
+        return Card { name: "power", lines: out }
+    }
+    let b = s.batteries[0]
+    let low = b.percent < 20.0 && b.status == "discharging"
+    let was: (f64, f64) = if o.past.len() > 0 && o.past[0].batteries.len() > 0 { (o.past[0].batteries[0].percent, o.past[0].batteries[0].capacity.to_f64()) } else { (0.0, 0.0) }
+    out.push(gauge(l, "level", b.percent, was.0, o.t, low, wide, percent(b.percent)))
+    if b.capacity > 0 { out.push(gauge(l, "health", b.capacity.to_f64(), was.1, o.t, b.capacity < 70, wide, percent(b.capacity.to_f64()))) }
+    let watts = if b.status != "discharging" && t.adapter_power > 0.0 { " ${hemorrhage.vitals.fixed(t.adapter_power, 0)}W" } else { "" }
+    more.push("${b.status}$watts")
+    if !b.time_left.is_empty() { more.push("${b.time_left} left") }
+    let v = hemorrhage.vitals.severity(b)
+    if v.1 > 0 { more.push(hemorrhage.pick.lower(v.0)) }
+    if b.cycle_count > 0 { more.push("${b.cycle_count} cycles") }
+    if t.battery_temp > 0.0 { more.push("${hemorrhage.vitals.fixed(t.battery_temp, 0)}°C") }
+    if t.fan_speed > 0 { more.push("${hemorrhage.view.grouped(t.fan_speed)} rpm") }
+    out.push(row(l, "state", fit(more, wide - LABEL)))
+    Card { name: "power", lines: out }
+}
+
+fn process_card(l: hemorrhage.screen.Look, s: hemorrhage.vitals.Snap, wide: u64) -> Card {
+    let out: Vec<str> = []
+    if s.process_collected_at.is_empty() { return Card { name: "processes", lines: [l.gray("checking")] } }
+    for i in 0..std.num.min(s.top_processes.len(), 3) {
+        let p = s.top_processes[i]
+        let cpu = hemorrhage.screen.before("${hemorrhage.vitals.fixed(p.cpu, 1)}%", 6)
+        let size = hemorrhage.screen.before(short_size(p.memory_bytes), 6)
+        let name = hemorrhage.screen.clip(hemorrhage.journal.escape(p.name), std.num.max(wide.to_i64() - 16, 4).to_u64())
+        out.push("${if p.cpu >= 85.0 { l.red(cpu) } else { cpu }}  ${l.gray(size)}  $name")
+    }
+    if out.len() == 0 { out.push(l.gray("nothing is running hot")) }
+    Card { name: "processes", lines: out }
+}
+
+pub fn graph(all: Vec<f64>, width: u64) -> str {
+    let steps: Vec<str> = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    let from = if all.len() > width { all.len() - width } else { 0 }
+    let top = 0.1
+    for i in from..all.len() { top = std.num.max(top, all[i]) }
+    let out = ""
+    for _ in all.len()..std.num.max(width, all.len()) { out.push("▁") }
+    for i in from..all.len() { out.push(steps[std.num.min((all[i] / top * 7.0 + 0.5).floor().to_u64(), 7)]) }
+    out
+}
+
+fn network_card(l: hemorrhage.screen.Look, s: hemorrhage.vitals.Snap, wide: u64) -> Card {
+    if s.network.len() == 0 { return Card { name: "network", lines: [l.gray("checking")] } }
+    let bar = std.num.clamp(wide.to_i64() - 22, 5, 16).to_u64()
+    let down: f64 = 0.0
+    let up: f64 = 0.0
+    let ip = ""
+    let through = hemorrhage.vitals.is_tunnel(s.network[0].name)
+    for i in 0..s.network.len() {
+        let n = s.network[i]
+        if !through || i == 0 {
+            down += n.rx_rate_mbs
+            up += n.tx_rate_mbs
+        }
+        if ip.is_empty() && !hemorrhage.vitals.is_tunnel(n.name) { ip = n.ip.clone() }
+    }
+    let out: Vec<str> = [
+        row(l, "down", "${if l.color { l.gray(graph(s.network_history.rx_history, bar)) } else { graph(s.network_history.rx_history, bar) }}  ${rate(down)}"),
+        row(l, "up", "${if l.color { l.gray(graph(s.network_history.tx_history, bar)) } else { graph(s.network_history.tx_history, bar) }}  ${rate(up)}"),
+    ]
+    let more: Vec<str> = []
+    if !ip.is_empty() { more.push(ip) }
+    if s.proxy.enabled { more.push(if s.proxy.kind == "TUN" { "through a tunnel" } else { "${s.proxy.kind} proxy" }) }
+    if more.len() > 0 { out.push(row(l, "address", fit(more, wide - LABEL))) }
+    Card { name: "network", lines: out }
+}
+
+fn cards(l: hemorrhage.screen.Look, s: hemorrhage.vitals.Snap, o: Flow, wide: u64, cores: u64, full: bool) -> Vec<Card> {
+    [cpu_card(l, s, o, wide, cores), memory_card(l, s, o, wide), disk_card(l, s, o, wide), power_card(l, s, o, wide, full), process_card(l, s, wide), network_card(l, s, wide)]
+}
+
+pub fn height(all: Vec<Card>, columns: u64) -> u64 {
+    let sum: u64 = 0
+    let i: u64 = 0
+    while i < all.len() {
+        let most: u64 = 0
+        for k in i..std.num.min(i + columns, all.len()) { most = std.num.max(most, all[k].lines.len()) }
+        sum += most + 2
+        i += columns
+    }
+    if sum > 0 { sum - 1 } else { 0 }
+}
+
+pub fn facts(s: hemorrhage.vitals.Snap, room: u64) -> str {
+    let h = s.hardware
+    let gpu = if s.gpu.len() > 0 && s.gpu[0].core_count > 0 { ", ${s.gpu[0].core_count} GPU cores" } else { "" }
+    let all: Vec<str> = []
+    for x in [h.model.clone(), "${h.cpu_model}$gpu", "${h.total_ram.replace(".0", "")} memory", h.os_version.clone(), "up ${s.uptime}"] { if !x.is_empty() { all.push(x.clone()) } }
+    while all.len() > 1 && hemorrhage.screen.cells(std.text.join(all, ", ")) > room { all.truncate(all.len() - 1) }
+    hemorrhage.screen.clip(std.text.join(all, ", "), room)
+}
+
+struct Sheet { old: Vec<str>, at: u64 }
+
+fn Sheet.put(mut h: Sheet, mut f: hemorrhage.term.Frame, x: u64, y: u64, width: u64, s: str) {
+    let next = "$x $y $s"
+    if h.at >= h.old.len() { h.old.push("") }
+    if h.old[h.at] != next {
+        f.put(x, y, width, s)
+        h.old[h.at] = next
+    }
+    h.at += 1
+}
+
+fn paint(l: hemorrhage.screen.Look, s: hemorrhage.vitals.Snap, o: Flow, mut h: Sheet, taste: Taste, size: hemorrhage.term.Size, x: u64, full: bool, side: u64, mut f: hemorrhage.term.Frame) {
+    h.at = 0
+    let room = size.cols - x - 2
+    let words = hemorrhage.vitals.diagnosis(s)
+    let bad = s.health_score < 65
+    let alert = if s.process_alerts.len() > 0 { "${s.process_alerts[0].name} has used ${hemorrhage.vitals.fixed(s.process_alerts[0].cpu, 0)}% CPU for ${s.process_alerts[0].window}" } else { "" }
+    let mark = if bad { l.stamp("${s.health_score}") } else { l.bold("${s.health_score}") }
+    h.put(mut f, x, 1, room, "${l.head("status")}  ${hemorrhage.screen.pad("", side)}$mark  ${if words == "all clear" { l.gray(words) } else { l.red(hemorrhage.screen.clip(words, std.num.max(room.to_i64() - 14 - side.to_i64(), 6).to_u64())) }}")
+    h.put(mut f, x, 2, room, if alert.is_empty() { l.gray(facts(s, room)) } else { l.red(hemorrhage.screen.clip(alert, room)) })
+    let columns: u64 = if room >= 70 { 2 } else { 1 }
+    let wide = if columns == 2 { (room - 4) / 2 } else { room }
+    let space = std.num.max(size.rows.to_i64() - 6, 1).to_u64()
+    let tries: Vec<u64> = [taste.cores, 8, 4, 2, 1]
+    let all = cards(l, s, o, wide, tries[0], full)
+    for i in 1..tries.len() { if height(all, columns) > space && (taste.cores == 0 || tries[i] < taste.cores) { all = cards(l, s, o, wide, tries[i], full) } }
+    while all.len() > 1 && height(all, columns) > space { all.truncate(all.len() - 1) }
+    let y: u64 = 4
+    let i: u64 = 0
+    while i < all.len() {
+        let most: u64 = 0
+        for k in i..std.num.min(i + columns, all.len()) { most = std.num.max(most, all[k].lines.len()) }
+        for r in 0..most + 1 {
+            for k in 0..columns {
+                let at = x + k * (wide + 4)
+                let text = if i + k >= all.len() { "" } else if r == 0 { l.head(all[i + k].name) } else if r <= all[i + k].lines.len() { all[i + k].lines[r - 1].clone() } else { "" }
+                h.put(mut f, at, y + r, wide, text)
+            }
+        }
+        y += most + 1
+        if y < size.rows - 1 { h.put(mut f, x, y, room, "") }
+        y += 1
+        i += columns
+    }
+    while y < size.rows - 1 {
+        h.put(mut f, x, y, room, "")
+        y += 1
+    }
+    h.put(mut f, x, size.rows - 1, room, l.gray(if room < 34 { "q quit" } else { "c cores  k drop  q quit" }))
+}
+
+pub fn read_taste(home: str) -> Taste needs { std.sys.Fs } {
+    let t = Taste { hidden: false, cores: 2 }
+    let path = hemorrhage.config.find(home, "status_prefs")
+    if path.is_empty() { return t }
+    for l in hemorrhage.kit.text(path).split("\n") {
+        let x = l.trim()
+        if x == "cat_hidden=true" { t.hidden = true }
+        if x.starts_with("cpu_cores=") { t.cores = std.text.parse_u64(x[10..x.len()]) ?? 2 }
+    }
+    t
+}
+
+fn save_taste(home: str, t: Taste) needs { std.sys.Fs } {
+    let out: Vec<str> = ["cat_hidden=${t.hidden}", "cpu_cores=${t.cores}"]
+    let path = "${hemorrhage.config.folder(home)}/status_prefs"
+    for l in hemorrhage.kit.text(path).split("\n") {
+        let x = l.trim()
+        if !x.is_empty() && !x.starts_with("#") && !x.starts_with("cat_hidden=") && !x.starts_with("cpu_cores=") { out.push(x.clone()) }
+    }
+    out.sort()
+    let _ = hemorrhage.config.write(home, "status_prefs", "${std.text.join(out, "\n")}\n")
+}
+
+pub fn next_pass(now: u64, full_at: u64, process_at: u64) -> hemorrhage.vitals.Pass {
+    if full_at == 0 || now - full_at >= 30000000000 { return .Full }
+    if now - std.num.max(full_at, process_at) >= 1000000000 { .Process } else { .Fast }
+}
+
+struct Cycle { p: hemorrhage.vitals.Probe, kind: hemorrhage.vitals.Pass, first: bool, full_at: u64, process_at: u64, ended: u64 }
+
+fn cycle(limits: hemorrhage.vitals.Limits, proxy: str, extras: bool) -> Cycle needs { hemorrhage.board.Board, hemorrhage.procs.Kernel } { Cycle { p: hemorrhage.vitals.fresh(limits, proxy, extras), kind: .Fast, first: true, full_at: 0, process_at: 0, ended: 0 } }
+
+fn Cycle.step(mut c: Cycle, home: str) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    c.p.pass(home, c.kind)
+    c.ended = std.perf.now_ns()
+    if c.kind == hemorrhage.vitals.Pass.Full { c.full_at = c.ended }
+    if c.kind == hemorrhage.vitals.Pass.Process { c.process_at = c.ended }
+}
+
+fn Cycle.rest(mut c: Cycle, gap_ns: u64, stop: std.sync.Atomic<u64>) needs { hemorrhage.mac.Sys } {
+    if c.first {
+        c.kind = .Full
+        c.first = false
+        return
+    }
+    while stop.load(.Relaxed) == 0 && std.perf.now_ns() - c.ended < gap_ns { let _ = hemorrhage.mac.Sys.usleep((std.num.min(gap_ns, 40000000) / 1000).to_u32()) }
+    c.kind = next_pass(std.perf.now_ns(), c.full_at, c.process_at)
+}
+
+fn feed(home: str, limits: hemorrhage.vitals.Limits, proxy: str, stop: std.sync.Atomic<u64>, shared: std.sync.Mutex<Vec<hemorrhage.vitals.Snap>>) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let c = cycle(limits, proxy, false)
+    while stop.load(.Relaxed) == 0 {
+        c.step(home)
+        let s = c.p.snap.clone()
+        shared.with { mut all => all = [s.clone()] }
+        c.rest(1000000000, stop)
+    }
+}
+
+fn pressed() -> u8 needs { hemorrhage.mac.Sys } {
+    let w = hemorrhage.mac.Wait { fd: 0, want: 1, got: 0 }
+    if hemorrhage.mac.Sys.poll(mut w, 1, 0) <= 0 { return 0 }
+    let buf: Vec<u8> = std.Vec.filled(32u64, 0u8)
+    let n = hemorrhage.mac.Sys.read(0, mut buf)
+    if n <= 0 { return 'q' }
+    if buf[0] == 27 { return if n == 1 { 'q' } else { 0 } }
+    if buf[0] == 3 || buf[0] == 'Q' { return 'q' }
+    buf[0]
+}
+
+fn view(l: hemorrhage.screen.Look, home: str, shared: std.sync.Mutex<Vec<hemorrhage.vitals.Snap>>, stop: std.sync.Atomic<u64>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Fs } {
+    let taste = read_taste(home)
+    let begin = std.perf.now_ns()
+    let was = (0u64, 0u64)
+    let stamp = ""
+    let turn: f64 = 0.0
+    let beats: f64 = 0.0
+    let last = begin
+    let held: Vec<hemorrhage.vitals.Snap> = []
+    let flow = Flow { past: [], t: SETTLED }
+    let since = begin
+    let sheet = Sheet { old: [], at: 0 }
+    loop {
+        let now = std.perf.now_ns()
+        let k = pressed()
+        if k == 'q' { break }
+        let dirty = false
+        if k == 'c' {
+            taste.cores = if taste.cores == 2 { 4 } else if taste.cores == 4 { 8 } else if taste.cores == 8 { 0 } else { 2 }
+            dirty = true
+        }
+        if k == 'k' {
+            taste.hidden = !taste.hidden
+            dirty = true
+        }
+        if dirty { save_taste(home, taste) }
+        let size = hemorrhage.term.size()
+        let f = hemorrhage.term.Frame.new(l.color)
+        if dirty || was.0 != size.rows || was.1 != size.cols {
+            f.wipe()
+            stage.with { mut st => st.forget() }
+            was = (size.rows, size.cols)
+            stamp = ""
+            sheet.old = []
+        }
+        let rows = std.num.min(size.rows - 4, 30)
+        let art = l.color && !taste.hidden && size.rows >= 20 && size.cols >= rows * 2 + 76
+        let x: u64 = if art { rows * 2 + 5 } else { 2 }
+        let got = shared.with { mut s => s.clone() }
+        let alive = l.color && size.cols >= x + 62
+        let side = if alive { hemorrhage.bleed.BEAT + 2 } else { 0u64 }
+        let fresh = false
+        if got.len() == 0 {
+            fresh = stamp.is_empty()
+            if fresh { f.put(x, 1, size.cols - x - 1, "${l.head("status")}  ${hemorrhage.screen.pad("", side)}${l.gray("checking")}") }
+            stamp = "-"
+        } else if got[0].collected_at != stamp {
+            fresh = true
+            stamp = got[0].collected_at.clone()
+            flow.past = held.clone()
+            held = got.clone()
+            since = now
+        }
+        let settling = flow.t < SETTLED
+        flow.t = if l.moving { (now - since).to_f64() / 1000000000.0 } else { SETTLED }
+        if got.len() > 0 && (fresh || settling) {
+            paint(l, got[0], flow, mut sheet, taste, size, x, got[0].gpu.len() + got[0].batteries.len() + got[0].hardware.model.len() > 0, side, mut f)
+        }
+        if got.len() > 0 { beats = if l.moving { beats + (now - last).to_f64() / 1000000000.0 * (0.9 + got[0].cpu.usage / 100.0 * 1.6) } else { 2.0 } }
+        last = now
+        if alive && (l.moving || fresh) { f.put(x + 8, 1, hemorrhage.bleed.BEAT, hemorrhage.bleed.pulse(l, beats)) }
+        if art && (l.moving || dirty || turn == 0.0) {
+            let load = if got.len() > 0 { got[0].cpu.usage / 100.0 } else { 0.1 }
+            let sick = if got.len() > 0 { 1.0 - got[0].health_score.to_f64() / 100.0 } else { 0.2 }
+            turn = if l.moving { hemorrhage.screen.seconds(begin) + 0.01 } else { 6.0 }
+            let _ = hemorrhage.screen.draw(stage, mut f, hemorrhage.stage.Area { x: 2, y: 2, cols: rows * 2, rows }, hemorrhage.stage.Shot { time: turn, waste: 0.1 + sick * 0.6, flow: 0.1 + load * 0.9, light: std.num.min(turn * 1.4, 1.0) })
+        }
+        f.send()
+        let _ = hemorrhage.mac.Sys.usleep((hemorrhage.screen.rest(now, if l.moving && art { 33 } else if l.moving && (alive || flow.t < SETTLED) { 50 } else { 80 }) * 1000).to_u32())
+    }
+    stop.store(1, .Relaxed)
+}
+
+pub fn dashboard(c: hemorrhage.kit.Ctx, limits: hemorrhage.vitals.Limits, proxy: str, stage: std.sync.Mutex<hemorrhage.stage.Stage>) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let shared: std.sync.Mutex<Vec<hemorrhage.vitals.Snap>> = std.sync.Mutex.new([])
+    defer { let _ = std.sync.Mutex.into_inner(move shared) }
+    let stop: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let _ = std.tasks.for_n_bounded(2, 2) { i =>
+        if i == 0 {
+            view(c.look, c.home, shared, stop, stage)
+        } else {
+            feed(c.home, limits, proxy, stop, shared)
+        }
+        0u64
+    }
+}
+
+fn encoded(s: hemorrhage.vitals.Snap) -> str { std.json.encode(s).replace("\"kind\":", "\"type\":") }
+
+pub fn print(c: hemorrhage.kit.Ctx, limits: hemorrhage.vitals.Limits, proxy: str) -> u8 needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let p = hemorrhage.vitals.fresh(limits, proxy, true)
+    p.pass(c.home, .Full)
+    if !hemorrhage.vitals.has_core(p.snap) {
+        hemorrhage.kit.complain("couldn't read anything about this Mac.")
+        return 1
+    }
+    hemorrhage.kit.say("${encoded(p.snap)}\n")
+    0
+}
+
+pub fn watch(c: hemorrhage.kit.Ctx, limits: hemorrhage.vitals.Limits, proxy: str, gap_ns: u64) -> u8 needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let stop: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let loop_of = cycle(limits, proxy, true)
+    loop {
+        loop_of.step(c.home)
+        if hemorrhage.vitals.has_core(loop_of.p.snap) { std.sys.Stdio.write_out("${encoded(loop_of.p.snap)}\n") catch { std.sys.IoError { .. } => return 0 } }
+        loop_of.rest(gap_ns, stop)
+    }
+}
+
+pub fn duration(s: str) -> u64 {
+    let raw = std.bytes.of_str(s)
+    let at: u64 = 0
+    let sum: f64 = 0.0
+    while at < raw.len() {
+        let from = at
+        while at < raw.len() && ((raw[at] >= '0' && raw[at] <= '9') || raw[at] == '.') { at += 1 }
+        let n: f64 = std.num.parse_f64(s[from..at]) ?? -1.0
+        let unit = at
+        while at < raw.len() && raw[at] >= 'a' && raw[at] <= 'z' { at += 1 }
+        let u = s[unit..at].clone()
+        let scale: f64 = if u == "ms" { 1000000.0 } else if u == "s" { 1000000000.0 } else if u == "m" { 60000000000.0 } else if u == "h" { 3600000000000.0 } else { -1.0 }
+        if n < 0.0 || scale < 0.0 { return 0 }
+        sum += n * scale
+    }
+    if sum > 1000000000000000.0 { 0 } else { sum.to_u64() }
+}

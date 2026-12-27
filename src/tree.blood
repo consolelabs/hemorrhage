@@ -1,0 +1,282 @@
+namespace hemorrhage.tree
+
+pub const MOUNT: u64 = 1
+pub const UNREAD: u64 = 2
+pub const SKIPPED: u64 = 4
+
+pub struct Spot { path: str, id: u64, fold: bool }
+
+pub struct Rec { id: u64, parent: u64, name: str, bytes: u64, files: u64, bits: u64 }
+
+pub struct Large { dir: u64, name: str, bytes: u64 }
+
+@derive(Copy)
+pub struct Tie { dir: u64, id: u64, dev: u32, link: bool, bytes: u64 }
+
+pub struct Part { recs: Vec<Rec>, large: Vec<Large>, ties: Vec<Tie>, seen: u64 }
+
+pub struct Tree { roots: Vec<(str, u64)>, parent: Vec<u64>, name: Vec<str>, bytes: Vec<u64>, files: Vec<u64>, bits: Vec<u64>, kids: Vec<u64>, first: Vec<u64>, large: Vec<Large>, stopped: bool, took_ms: u64 }
+
+pub struct Pool { jobs: Vec<Spot>, busy: u64 }
+
+pub fn is_skipped(name: str) -> bool {
+    let all: Vec<str> = ["nfs", "PHD", "Permissions", "OrbStack", "Colima", "VMware Fusion", "VirtualBox VMs", "Rancher Desktop", ".lima", ".colima", ".orbstack"]
+    all.contains(name)
+}
+
+pub fn is_system(name: str) -> bool {
+    let all: Vec<str> = ["dev", "tmp", "private", "cores", "net", "home", "System", "sbin", "bin", "etc", "var", "Volumes", "Network", ".vol", ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100", ".TemporaryItems", ".MobileBackups"]
+    all.contains(name)
+}
+
+const FOLDED: str = " .git .svn .hg node_modules .npm _npx _cacache _logs _locks _quick _libvips _prebuilds _update-notifier-last-checked .yarn .pnpm-store .next .nuxt bower_components .vite .turbo .parcel-cache .nx .rush tnpm .tnpm .bun .deno __pycache__ .pytest_cache .mypy_cache .ruff_cache venv .venv virtualenv .tox site-packages .eggs .pyenv .poetry .pip .pipx vendor .bundle gems .rbenv target .gradle .m2 .ivy2 out pkg composer.phar .composer .cargo build dist .output coverage .coverage .idea .vscode .vs .fleet .cache __MACOSX .DS_Store .Trash Caches .Spotlight-V100 .fseventsd .DocumentRevisions-V100 .TemporaryItems $$RECYCLE.BIN .temp .tmp _temp _tmp .Homebrew .rustup .sdkman .nvm .docker .containerd Pods DerivedData .build xcuserdata Carthage .dart_tool .angular .svelte-kit .astro .solid .mysql .postgres mongodb .terraform .vagrant tmp temp "
+
+const PLAIN: str = " go js ts tsx jsx json md txt yml yaml xml html css scss sass less py rb java kt rs swift m mm c cpp h hpp cs sql db lock gradle mjs cjs coffee dart svelte vue nim hx "
+
+pub fn is_folded(name: str, parent: str) -> bool {
+    if !name.contains(" ") && FOLDED.contains(" $name ") { return true }
+    if name == "Application Scripts" || name == "Saved Application State" || name == "Mobile Documents" { return true }
+    if !parent.contains("/.npm") && !parent.contains("/.tnpm") { return false }
+    let up = hemorrhage.rules.split_last(parent).1
+    up == ".npm" || up == ".tnpm" || up.starts_with("_") || name.len() == 1
+}
+
+pub fn is_plain(name: str) -> bool {
+    let at = name.rfind(".") ?? name.len()
+    if at + 1 >= name.len() { return false }
+    let tail = name[at + 1..name.len()].clone()
+    let end = hemorrhage.pick.lower(tail)
+    !end.contains(" ") && PLAIN.contains(" $end ")
+}
+
+fn visit(job: Spot, skip: Vec<str>, ids: std.sync.Atomic<u64>, mut buf: Vec<u8>, mut p: Part, mut next: Vec<Spot>, mut own: Rec) needs { hemorrhage.mac.Sys } {
+    let fd = hemorrhage.mac.open_dir(job.path)
+    if fd < 0 {
+        own.bits |= UNREAD
+        return
+    }
+    let top = job.path == "/"
+    let ok = hemorrhage.mac.each(fd, mut buf) { e, raw =>
+        p.seen += 1
+        if e.broken {
+            own.bits |= UNREAD
+        } else if e.kind == hemorrhage.mac.DIR {
+            let name = std.text.from_utf8_lossy(raw[0..raw.len() - 1])
+            let path = if top { "/$name" } else { "${job.path}/$name" }
+            if (job.fold || !is_skipped(name)) && !(top && is_system(name)) {
+                let id = ids.fetch_add(1, .Relaxed)
+                if e.mount || (skip.len() > 0 && skip.contains(path)) {
+                    p.recs.push(Rec { id, parent: job.id, name, bytes: 0, files: 0, bits: if e.mount { MOUNT } else { SKIPPED } })
+                } else {
+                    p.recs.push(Rec { id, parent: job.id, name: name.clone(), bytes: 0, files: 0, bits: 0 })
+                    next.push(Spot { path, id, fold: job.fold || is_folded(name, job.path) })
+                }
+            }
+        } else {
+            own.files += 1
+            if e.links > 1 || e.clones > 1 {
+                p.ties.push(Tie { dir: job.id, id: if e.links > 1 { e.ino } else { e.clone }, dev: e.dev, link: e.links > 1, bytes: e.alloc })
+            } else {
+                own.bytes += e.alloc
+            }
+            if e.alloc >= 1048576 && !job.fold && e.kind == hemorrhage.mac.FILE {
+                let name = std.text.from_utf8_lossy(raw[0..raw.len() - 1])
+                if !is_plain(name) { p.large.push(Large { dir: job.id, name, bytes: e.alloc }) }
+            }
+        }
+    }
+    if !ok { own.bits |= UNREAD }
+    let _ = hemorrhage.mac.Sys.close(fd)
+}
+
+fn work(skip: Vec<str>, ids: std.sync.Atomic<u64>, pool: std.sync.Mutex<Pool>, here: std.sync.Mutex<hemorrhage.scan.Queue>, live: hemorrhage.scan.Live) -> Part needs { hemorrhage.mac.Sys } {
+    let buf: Vec<u8> = std.Vec.filled(hemorrhage.mac.BUFFER, 0u8)
+    let p = Part { recs: [], large: [], ties: [], seen: 0 }
+    let jobs: Vec<Spot> = []
+    let held = false
+    let told: u64 = 0
+    let bytes: u64 = 0
+    let dirs: u64 = 0
+    loop {
+        if live.stop.load(.Relaxed) != 0 { break }
+        if jobs.len() == 0 {
+            let was = held
+            let (got, done) = pool.with { mut q =>
+                if was { q.busy -= 1 }
+                let batch: Vec<Spot> = []
+                let want = std.num.clamp(q.jobs.len() / 16, 1, 64)
+                while batch.len() < want && q.jobs.len() > 0 {
+                    try { batch.push(q.jobs.pop()?) } catch { std.NotFound { .. } => {} }
+                }
+                if batch.len() > 0 { q.busy += 1 }
+                let done = batch.len() == 0 && q.busy == 0
+                (move batch, done)
+            }
+            held = got.len() > 0
+            if done { break }
+            if !held {
+                let _ = hemorrhage.mac.Sys.usleep(20)
+                continue
+            }
+            let first = got[0].path.clone()
+            here.with { mut h => h.here = first.clone() }
+            jobs = move got
+        }
+        let job = jobs.pop() ?? Spot { path: "", id: 0, fold: false }
+        let own = Rec { id: job.id, parent: 0, name: "", bytes: 0, files: 0, bits: 0 }
+        visit(job, skip, ids, mut buf, mut p, mut jobs, mut own)
+        bytes += own.bytes
+        dirs += 1
+        p.recs.push(own)
+        if p.seen - told > 512 || jobs.len() == 0 {
+            let _ = live.files.fetch_add(p.seen - told, .Relaxed)
+            let _ = live.dirs.fetch_add(dirs, .Relaxed)
+            let _ = live.bytes.fetch_add(bytes, .Relaxed)
+            told = p.seen
+            bytes = 0
+            dirs = 0
+        }
+        if jobs.len() > 32 {
+            let keep = jobs.len() / 2
+            let give: Vec<Spot> = []
+            while jobs.len() > keep {
+                try { give.push(jobs.pop()?) } catch { std.NotFound { .. } => {} }
+            }
+            pool.with { mut q => q.jobs.append_move(move give) }
+        }
+    }
+    live.over.store(1, .Release)
+    p
+}
+
+pub fn build(roots: Vec<(str, u64)>, count: u64, move parts: Vec<Part>) -> Tree {
+    let t = Tree { roots: roots.clone(), parent: std.Vec.filled(count, 0u64), name: [], bytes: std.Vec.filled(count, 0u64), files: std.Vec.filled(count, 0u64), bits: std.Vec.filled(count, 0u64), kids: [], first: std.Vec.filled(count + 1, 0u64), large: [], stopped: false, took_ms: 0 }
+    for _ in 0..count { t.name.push("") }
+    let ties: Vec<Tie> = []
+    for p in move parts {
+        for r in move p.recs {
+            t.bytes[r.id] += r.bytes
+            t.files[r.id] += r.files
+            t.bits[r.id] |= r.bits
+            if !r.name.is_empty() {
+                t.parent[r.id] = r.parent
+                t.name[r.id] = r.name
+            }
+        }
+        for x in p.ties { ties.push(x) }
+        t.large.append_move(p.large)
+    }
+    ties.sort_by { a, b => if a.id != b.id { a.id.cmp(b.id) } else if a.dev != b.dev { a.dev.cmp(b.dev) } else if a.link != b.link { if a.link { .Less } else { .Greater } } else { a.dir.cmp(b.dir) } }
+    for i in 0..ties.len() {
+        if i > 0 && ties[i].id == ties[i - 1].id && ties[i].dev == ties[i - 1].dev && ties[i].link == ties[i - 1].link { continue }
+        t.bytes[ties[i].dir] += ties[i].bytes
+    }
+    let id = count
+    while id > 1 {
+        id -= 1
+        let up = t.parent[id]
+        if up > 0 {
+            t.bytes[up] += t.bytes[id]
+            t.files[up] += t.files[id]
+            t.bits[up] |= t.bits[id] & UNREAD
+        }
+        t.first[up + 1] += 1
+    }
+    for i in 0..count { t.first[i + 1] += t.first[i] }
+    let at = t.first.clone()
+    t.kids = std.Vec.filled(count, 0u64)
+    for i in 1..count {
+        let up = t.parent[i]
+        t.kids[at[up]] = i
+        at[up] += 1
+    }
+    t.large.sort_by { a, b => b.bytes.cmp(a.bytes) }
+    t
+}
+
+pub fn scan(home: str, roots: Vec<str>, skip: Vec<str>, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> Tree needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.tasks.Tasks } {
+    let start = std.perf.now_ns()
+    let tops: Vec<(str, u64)> = []
+    let q = Pool { jobs: [], busy: 0 }
+    for i in 0..roots.len() {
+        tops.push((roots[i].clone(), i + 1))
+        q.jobs.push(Spot { path: roots[i].clone(), id: i + 1, fold: false })
+    }
+    let ids: std.sync.Atomic<u64> = std.sync.Atomic.new(roots.len() + 1)
+    let pool = std.sync.Mutex.new(move q)
+    let here = std.sync.Mutex.new(hemorrhage.scan.Queue { jobs: [], busy: 0, items: [], here: "", known: std.Set.new(), wide: false })
+    let live = hemorrhage.scan.Live.new()
+    let extra: u64 = if show.is_some() { 1 } else { 0 }
+    if show.is_some() { let _ = stage.with { mut st => st.clock(true) } }
+    let parts = std.tasks.for_n_bounded(threads + extra, threads + extra) { i =>
+        if i == threads {
+            if show is .Some(look) { hemorrhage.screen.watch_scan(look, home, here, live, stage) }
+            Part { recs: [], large: [], ties: [], seen: 0 }
+        } else {
+            work(skip, ids, pool, here, live)
+        }
+    }
+    let _ = std.sync.Mutex.into_inner(move pool)
+    let _ = std.sync.Mutex.into_inner(move here)
+    let t = build(tops, ids.load(.Relaxed), move parts)
+    t.stopped = live.stop.load(.Relaxed) != 0
+    t.took_ms = (std.perf.now_ns() - start) / 1000000
+    t
+}
+
+pub fn Tree.child(t: Tree, id: u64, name: str) -> u64 {
+    for k in t.first[id]..t.first[id + 1] { if t.name[t.kids[k]] == name { return t.kids[k] } }
+    0
+}
+
+pub fn Tree.find(t: Tree, path: str) -> u64 {
+    let best: u64 = 0
+    let longest: u64 = 0
+    for r in t.roots {
+        if r.0 != path && !hemorrhage.procs.within(r.0, path) { continue }
+        if best > 0 && r.0.len() < longest { continue }
+        let id = r.1
+        let rest = if path.len() > r.0.len() { path[r.0.len()..path.len()].clone() } else { "" }
+        for part in rest.split("/") {
+            if part.is_empty() || id == 0 { continue }
+            id = t.child(id, part)
+        }
+        if id > 0 {
+            best = id
+            longest = r.0.len()
+        }
+    }
+    best
+}
+
+pub fn Tree.path(t: Tree, id: u64) -> str {
+    let names: Vec<str> = []
+    let at = id
+    while t.parent[at] > 0 {
+        names.push(t.name[at].clone())
+        at = t.parent[at]
+    }
+    let out = ""
+    for r in t.roots { if r.1 == at { out = r.0.clone() } }
+    if out == "/" { out = "" }
+    names.reverse()
+    for n in names { out.push("/$n") }
+    if out.is_empty() { "/" } else { out }
+}
+
+pub fn Tree.holds(t: Tree, id: u64, inner: u64) -> bool {
+    let at = inner
+    while at > 0 {
+        if at == id { return true }
+        at = t.parent[at]
+    }
+    false
+}
+
+pub fn Tree.shift(mut t: Tree, id: u64, less: u64, more: u64) {
+    let at = id
+    while at > 0 {
+        t.bytes[at] = t.bytes[at] + more - std.num.min(less, t.bytes[at] + more)
+        at = t.parent[at]
+    }
+}

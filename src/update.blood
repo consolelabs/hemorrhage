@@ -1,0 +1,64 @@
+namespace hemorrhage.update
+
+pub fn own_path() -> str needs { hemorrhage.procs.Kernel, std.sys.Fs } {
+    let buf: Vec<u8> = std.Vec.filled(4096u64, 0u8)
+    let n = hemorrhage.procs.Kernel.path(hemorrhage.procs.Kernel.getpid(), mut buf, 4096)
+    if n <= 0 { return "" }
+    let raw = std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? ""
+    std.sys.Fs.resolve(raw) catch { std.sys.IoError { .. } => "" }
+}
+
+pub fn source_of(path: str) -> str needs { std.sys.Fs } {
+    let dir = hemorrhage.rules.split_last(path).0
+    if hemorrhage.kit.text("$dir/package.blood").contains("name: \"hemorrhage\"") && hemorrhage.config.is_file("$dir/src/main.blood") { dir } else { "" }
+}
+
+fn newest(dir: str) -> i64 needs { std.sys.Fs } {
+    let at = hemorrhage.clean.changed_at("$dir/package.blood")
+    for e in hemorrhage.kit.list("$dir/src") {
+        if e.name.ends_with(".blood") && !e.name.starts_with("unit_tests") { at = std.num.max(at, hemorrhage.clean.changed_at("$dir/src/${e.name}")) }
+    }
+    at
+}
+
+fn failed(l: hemorrhage.screen.Look, why: str) -> u8 needs { std.sys.Stdio } {
+    hemorrhage.kit.summary(l, "update incomplete", [why.clone(), l.gray("the version you have still works.")])
+    1
+}
+
+pub fn run(c: hemorrhage.kit.Ctx, force: bool) -> u8 needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let l = c.look
+    let own = own_path()
+    let dir = source_of(own)
+    if dir.is_empty() {
+        hemorrhage.kit.summary(l, "update", ["hemorrhage has no downloads yet, so there's nothing to fetch.", l.gray("run update from the copy inside its source folder to rebuild it.")])
+        return 1
+    }
+    if !force && newest(dir) <= hemorrhage.clean.changed_at(own) {
+        hemorrhage.kit.summary(l, "update", ["already built from the newest source, version ${hemorrhage.VERSION}.", l.gray(hemorrhage.view.short(c.home, dir))])
+        return 0
+    }
+    let blood = std.sys.Env.var("BLOOD") ?? "${c.home}/.blood/bin/blood"
+    if !hemorrhage.config.exists(blood) { return failed(l, "can't find the Blood compiler at ${hemorrhage.view.short(c.home, blood)}.") }
+    hemorrhage.kit.say("\n  ${l.gray("building ${hemorrhage.view.short(c.home, dir)}")}\n")
+    let name = ".hemorrhage-new"
+    let got = hemorrhage.tool.run(if hemorrhage.config.is_file("$dir/build.sh") { ["/bin/bash", "$dir/build.sh", name.clone()] } else { [blood, "build", "hemorrhage.main", "-o", name.clone()] }, dir, 600)
+    let made = "$dir/$name"
+    if got.code != 0 {
+        let all = "${got.out}\n${got.err}".trim().split("\n")
+        for i in 0..std.num.min(all.len(), 12) { hemorrhage.kit.say("  ${l.gray(all[i])}\n") }
+        let _ = hemorrhage.kit.delete_file(made)
+        return failed(l, "the build failed.")
+    }
+    let said = hemorrhage.tool.run([made.clone(), "--version"], "/", 10)
+    if said.code != 0 || !said.out.starts_with("hemorrhage ") {
+        let _ = hemorrhage.kit.delete_file(made)
+        return failed(l, "the new build doesn't start.")
+    }
+    std.sys.Fs.rename(made, own) catch { std.sys.IoError { .. } => return failed(l, "couldn't replace ${hemorrhage.view.short(c.home, own)}.") }
+    let log = hemorrhage.journal.plain(c.home, "update")
+    log.row("REBUILT", own, "updated to ${said.out.trim()[11..said.out.trim().len()]}")
+    log.save(1, 0)
+    hemorrhage.kit.summary(l, "update complete", ["${said.out.trim()} is ready.", l.gray(hemorrhage.view.short(c.home, own))])
+    0
+}

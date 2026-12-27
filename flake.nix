@@ -1,0 +1,43 @@
+{
+  description = "See what your Mac can lose, then lose it";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+
+  outputs =
+    { nixpkgs, ... }:
+    let
+      system = "aarch64-darwin";
+      pkgs = nixpkgs.legacyPackages.${system};
+    in
+    {
+      packages.${system}.default = pkgs.stdenvNoCC.mkDerivation {
+        pname = "hemorrhage";
+        version = "0.1.0";
+
+        src = pkgs.fetchurl {
+          url = "https://github.com/consolelabs/hemorrhage/releases/download/v0.1.0/hemorrhage-macos-arm64.tar.gz";
+          hash = "sha256-0sTUU85iqtRHcE8Rxsl4SAWSM1PQPWnipu6UjffIO08=";
+        };
+        sourceRoot = ".";
+
+        dontConfigure = true;
+        dontBuild = true;
+        dontFixup = true;
+
+        installPhase = ''
+          runHook preInstall
+          install -Dm755 hemorrhage $out/bin/hemorrhage
+          runHook postInstall
+        '';
+
+        meta = {
+          description = "See what your Mac can lose, then lose it";
+          homepage = "https://hemorrhage.console.so/";
+          license = pkgs.lib.getLicenseFromSpdxId "GPL-3.0-only";
+          mainProgram = "hemorrhage";
+          platforms = [ system ];
+          sourceProvenance = [ pkgs.lib.sourceTypes.binaryNativeCode ];
+        };
+      };
+    };
+}

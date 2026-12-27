@@ -1,0 +1,181 @@
+namespace hemorrhage.history
+
+@derive(std.Json)
+pub struct Logs { operations: str, deletions: str }
+
+@derive(std.Json)
+pub struct Actions { removed: u64, trashed: u64, skipped: u64, failed: u64, rebuilt: u64, other: u64 }
+
+@derive(std.Json)
+pub struct Session { command: str, run_id: str, attribution: str, started_at: str, ended_at: str, items: u64, size: str, operation_count: u64, failed_tasks: u64, actions: Actions }
+
+@derive(std.Json)
+pub struct Deletion { timestamp: str, mode: str, status: str, size_kb: Option<u64>, path: str }
+
+@derive(std.Json)
+pub struct Report { logs: Logs, limit: u64, sessions: Vec<Session>, deletions: Vec<Deletion> }
+
+const MARK: str = "# ========== "
+
+fn blank(command: str, id: str, at: str) -> Session {
+    Session { command: command.clone(), run_id: id.clone(), attribution: if id.is_empty() { "command" } else { "run" }, started_at: at.clone(), ended_at: "", items: 0, size: "0B", operation_count: 0, failed_tasks: 0, actions: Actions { removed: 0, trashed: 0, skipped: 0, failed: 0, rebuilt: 0, other: 0 } }
+}
+
+fn split_field(field: str) -> (str, str) {
+    let at = field.find(" run=") ?? field.len()
+    if at == field.len() { return (field.clone(), "") }
+    (field[0..at].clone(), field[at + 5..field.len()].clone())
+}
+
+pub fn sessions(text: str) -> Vec<Session> {
+    let out: Vec<Session> = []
+    let open: Map<str, u64> = Map.new()
+    let loose: Vec<str> = []
+    for line in text.split("\n") {
+        if line.starts_with(MARK) {
+            let rest = line[MARK.len()..line.len()].clone()
+            let began = rest.find(" session started at ") ?? rest.len()
+            let ended = rest.find(" session ended at ") ?? rest.len()
+            if began < rest.len() {
+                for k in loose { let _ = open.remove(k) }
+                loose.clear()
+                let field = rest[0..began].clone()
+                let (name, id) = split_field(field)
+                open.insert(field, out.len())
+                let tail = rest[began + 20..rest.len()].clone()
+                let when = tail.replace(" ==========", "")
+                out.push(blank(name, id, when.trim()))
+            } else if ended < rest.len() {
+                let field = rest[0..ended].clone()
+                let tail = rest[ended + 18..rest.len()].clone()
+                let bare = tail.replace(" ==========", "")
+                let f = bare.split(", ")
+                let at = open.get(field) ?? out.len()
+                if at == out.len() {
+                    let (name, id) = split_field(field)
+                    out.push(blank(name, id, f[0].trim()))
+                    open.insert(field, at)
+                }
+                out[at].ended_at = f[0].trim().clone()
+                if f.len() > 1 { out[at].items = std.text.parse_u64(f[1].split(" ")[0]) ?? 0 }
+                if f.len() > 2 { out[at].size = f[2].trim().clone() }
+            }
+            continue
+        }
+        if !line.starts_with("[") { continue }
+        let end = line.find("] [") ?? line.len()
+        if end >= line.len() { continue }
+        let time = line[1..end].clone()
+        let rest = line[end + 3..line.len()].clone()
+        let stop = rest.find("] ") ?? rest.len()
+        if stop >= rest.len() { continue }
+        let field = rest[0..stop].clone()
+        let said = rest[stop + 2..rest.len()].clone()
+        let action = said[0..said.find(" ") ?? said.len()].clone()
+        let at = open.get(field) ?? out.len()
+        if at == out.len() {
+            let (name, id) = split_field(field)
+            out.push(blank(name, id, time))
+            if id.is_empty() { loose.push(field.clone()) }
+            open.insert(field.clone(), at)
+        }
+        if action == "PART" { continue }
+        out[at].operation_count += 1
+        if action == "REMOVED" {
+            out[at].actions.removed += 1
+        } else if action == "TRASHED" {
+            out[at].actions.trashed += 1
+        } else if action == "SKIPPED" {
+            out[at].actions.skipped += 1
+        } else if action == "FAILED" {
+            out[at].actions.failed += 1
+        } else if action == "REBUILT" {
+            out[at].actions.rebuilt += 1
+        } else if action == "TASK_FAILED" {
+            out[at].failed_tasks += 1
+        } else {
+            out[at].actions.other += 1
+        }
+    }
+    let order: Vec<u64> = []
+    for i in 0..out.len() { order.push(i) }
+    order.sort_by { a, b => if out[a].started_at == out[b].started_at { b.cmp(a) } else { out[b].started_at.cmp(out[a].started_at) } }
+    let sorted: Vec<Session> = []
+    for i in order { sorted.push(out[i].clone()) }
+    sorted
+}
+
+fn number(s: str) -> Option<u64> {
+    let n = std.text.parse_u64(s) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    .Some(n)
+}
+
+pub fn deletions(text: str) -> Vec<Deletion> {
+    let out: Vec<Deletion> = []
+    for line in text.split("\n") {
+        let f = line.split("\t")
+        if f.len() < 5 || f[0].is_empty() || f[1].is_empty() || f[3].is_empty() { continue }
+        out.push(Deletion { timestamp: f[0].clone(), mode: f[1].clone(), status: f[3].clone(), size_kb: number(f[2]), path: f[4].clone() })
+    }
+    out.reverse()
+    out
+}
+
+fn both(path: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    for p in ["$path.old", path.clone()] {
+        if !hemorrhage.config.is_file(p) { continue }
+        let raw = std.sys.Fs.read(p) catch { std.sys.IoError { .. } => continue }
+        out.push(std.text.from_utf8_lossy(raw))
+        out.push("\n")
+    }
+    out
+}
+
+pub fn read(home: str, limit: u64) -> Report needs { std.sys.Fs } {
+    let dir = hemorrhage.journal.folder(home)
+    let r = Report { logs: Logs { operations: "$dir/operations.log", deletions: "$dir/deletions.log" }, limit, sessions: [], deletions: [] }
+    r.sessions = sessions(both(r.logs.operations))
+    r.deletions = deletions(both(r.logs.deletions))
+    r.sessions.truncate(std.num.min(limit, r.sessions.len()))
+    r.deletions.truncate(std.num.min(limit, r.deletions.len()))
+    r
+}
+
+pub fn counts(s: Session) -> str {
+    let out: Vec<str> = []
+    let all: Vec<(str, u64)> = [("removed", s.actions.removed), ("trashed", s.actions.trashed), ("skipped", s.actions.skipped), ("failed", s.actions.failed), ("rebuilt", s.actions.rebuilt), ("other", s.actions.other)]
+    for a in all { if a.1 > 0 { out.push("${a.0} ${a.1}") } }
+    if out.len() == 0 { "no file actions" } else { std.text.join(out, ", ") }
+}
+
+pub fn show(c: hemorrhage.kit.Ctx, limit: u64, json: bool) needs { std.sys.Stdio, std.sys.Fs } {
+    let l = c.look
+    let r = read(c.home, limit)
+    if json {
+        hemorrhage.kit.say("${std.json.encode(r)}\n")
+        return
+    }
+    let out = "\n  ${l.head("recent sessions")}\n"
+    if r.sessions.len() == 0 { out.push("  ${l.gray("nothing yet.")}\n") }
+    for s in r.sessions {
+        out.push("  ${l.bold(hemorrhage.view.left(s.command, 18))} ${s.started_at}  ${hemorrhage.view.count(s.items, "item", "items")}, ${s.size}\n")
+        out.push("  ${hemorrhage.view.left("", 18)} ${l.gray("${counts(s)}${if s.ended_at.is_empty() && !s.run_id.is_empty() { ", didn't finish" } else { "" }}")}\n")
+    }
+    out.push("\n  ${l.head("deleted files")}\n")
+    if r.deletions.len() == 0 { out.push("  ${l.gray("nothing yet.")}\n") }
+    for d in r.deletions {
+        let size = match d.size_kb {
+            .Some(k) => hemorrhage.view.size(k * 1024),
+            .None => "unknown",
+        }
+        let cut = d.timestamp[0..std.num.min(d.timestamp.len(), 19)].clone()
+        let when = cut.replace("T", " ")
+        out.push("  $when  ${l.gray("${hemorrhage.view.left(d.mode, 9)}  ${hemorrhage.view.left(d.status, 16)}")} ${hemorrhage.view.right(size, 8)}  ${hemorrhage.view.short(c.home, d.path)}\n")
+    }
+    out.push("\n  ${l.head("logs")}\n  ${l.gray(hemorrhage.view.short(c.home, r.logs.operations))}\n  ${l.gray(hemorrhage.view.short(c.home, r.logs.deletions))}\n\n")
+    hemorrhage.kit.say(out)
+}

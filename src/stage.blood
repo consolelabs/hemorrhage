@@ -1,0 +1,142 @@
+namespace hemorrhage.stage
+
+@derive(Copy)
+pub struct Shot { time: f64, waste: f64, flow: f64 = 0.0, thread: bool = false, light: f64 = 1.0 }
+
+@derive(Copy)
+pub struct Area { x: u64, y: u64, cols: u64, rows: u64 }
+
+@derive(Copy, Eq)
+pub enum Colors { None, Few, Full }
+
+pub struct Stage { colors: Colors, tried: bool, gpu: Option<hemorrhage.metal.Gpu>, pixels: Vec<u8>, shown: Vec<u64>, area: Area, since: u64 = 0 }
+
+const NOWHERE: Area = Area { x: 0, y: 0, cols: 0, rows: 0 }
+const EMPTY: u64 = 18446744073709551615
+
+pub fn Stage.new(colors: Colors) -> Stage { Stage { colors, tried: false, gpu: .None, pixels: [], shown: [], area: NOWHERE } }
+
+pub fn Stage.ready(mut s: Stage) -> bool needs { hemorrhage.metal.Metal } {
+    if s.colors == Colors.None { return false }
+    if !s.tried {
+        s.tried = true
+        let msl = try { shader.load_source("hemorrhage", hemorrhage.scene.WGSL)?.msl()? } catch { shader.Error { .. } => "" }
+        if !msl.is_empty() { s.gpu = hemorrhage.metal.open(msl) }
+    }
+    s.gpu.is_some()
+}
+
+pub fn Stage.forget(mut s: Stage) { s.area = NOWHERE }
+
+pub fn Stage.clock(mut s: Stage, fresh: bool) -> u64 {
+    if fresh || s.since == 0 { s.since = std.perf.now_ns() }
+    s.since
+}
+
+pub fn uniforms(w: u64, h: u64, shot: Shot) -> Vec<u8> {
+    let thread: f64 = if shot.thread { 1.0 } else { 0.0 }
+    shader.pack_frame(shader.frame_values(w, h, shot.time.to_f32(), thread.to_f32(), shot.waste.to_f32(), shot.flow.to_f32(), shot.light.to_f32()))
+}
+
+pub fn Stage.paint(mut s: Stage, mut f: hemorrhage.term.Frame, a: Area, shot: Shot) -> bool needs { hemorrhage.metal.Metal } {
+    let w = a.cols * 6
+    let h = a.rows * 12
+    let params: Vec<u8> = std.Vec.filled(256u64, 0u8)
+    let drawn = match s.gpu {
+        .Some(g) => {
+            let own = g
+            let ok = own.draw(w, h, uniforms(w, h, shot), params, mut s.pixels)
+            s.gpu = .Some(own)
+            ok
+        }
+        .None => false,
+    }
+    if drawn { s.encode(mut f, a) }
+    drawn
+}
+
+fn grain(x: u64, y: u64) -> u64 {
+    let fx = x.to_f64()
+    let fy = y.to_f64()
+    let a = 0.06711056 * fx + 0.00583715 * fy
+    let b = 52.9829189 * (a - a.floor())
+    let c = ((fx * 12.9898 + fy * 78.233).sin() * 43758.5453).abs()
+    let mix = (b - b.floor()) * 0.7 + (c - c.floor()) * 0.3
+    (110.0 + mix * 2020.0).floor().to_u64()
+}
+
+fn cell(px: [u8], at: u64, wide: u64, x: u64, y: u64) -> u64 {
+    let bits: [u64; 8] = [1, 8, 2, 16, 4, 32, 64, 128]
+    let dots: u64 = 0
+    let bone: u64 = 0
+    let bones: u64 = 0
+    let reds: u64 = 0
+    for k in 0u64..8u64 {
+        let dx = k & 1
+        let dy = k >> 1
+        let tone: u64 = 0
+        let red: u64 = 0
+        for j in 0u64..3u64 {
+            for i in 0u64..3u64 {
+                let p = at + ((dy * 3 + j) * wide + dx * 3 + i) * 4
+                tone += px[p].to_u64()
+                red += px[p + 1].to_u64()
+            }
+        }
+        if red > 1100 && red > tone {
+            dots |= bits[k]
+            reds += 1
+        } else if tone > grain(x * 2 + dx, y * 4 + dy) {
+            dots |= bits[k]
+            bones += 1
+            bone += tone
+        }
+    }
+    if dots == 0 { return 0 }
+    if reds * 2 >= bones + 1 { return dots << 8 | 1 }
+    let mean = bone / bones
+    dots << 8 | (if mean > 1500 { 2 } else if mean > 800 { 3 } else { 4 })
+}
+
+pub fn Stage.encode(mut s: Stage, mut f: hemorrhage.term.Frame, a: Area) {
+    if s.area.x != a.x || s.area.y != a.y || s.area.cols != a.cols || s.area.rows != a.rows {
+        s.area = a
+        s.shown = std.Vec.filled(a.cols * a.rows, EMPTY)
+    }
+    let full = s.colors == Colors.Full
+    let inks: Vec<str> = if full { ["", "38;2;220;31;58", "38;2;228;228;228", "38;2;166;166;166", "38;2;110;110;110"] } else { ["", "38;5;160", "38;5;254", "38;5;248", "38;5;242"] }
+    let now: u64 = 0
+    let px: [u8] = s.pixels
+    let wide = a.cols * 6
+    for y in 0..a.rows {
+        let there = false
+        for x in 0..a.cols {
+            let c = cell(px, (y * 12 * wide + x * 6) * 4, wide, x, y)
+            let slot = y * a.cols + x
+            if s.shown[slot] == c {
+                there = false
+                continue
+            }
+            s.shown[slot] = c
+            if !there {
+                f.to(a.x + x, a.y + y)
+                there = true
+            }
+            if c == 0 {
+                f.out.push_str(" ")
+                continue
+            }
+            if (c & 255) != now {
+                now = c & 255
+                f.out.push_str("\x1b[")
+                f.out.push_str(inks[now])
+                f.out.push_str("m")
+            }
+            let glyph = c >> 8
+            f.out.push_byte(226)
+            f.out.push_byte((160 + (glyph >> 6)).to_u8())
+            f.out.push_byte((128 + (glyph & 63)).to_u8())
+        }
+    }
+    if now != 0 { f.out.push_str("\x1b[0m") }
+}
