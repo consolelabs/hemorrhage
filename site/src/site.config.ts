@@ -14,8 +14,8 @@ export type Method = { id: string; lines: string[]; note: string }
 export const methods: Method[] = [
   {
     id: "skill",
-    lines: [`install this skill ${repo}/tree/main/skills/hemorrhage`],
-    note: "paste it to your agent. it installs the cli too.",
+    lines: [`install this ${repo}/blob/main/README.md`],
+    note: "paste it to your agent. it installs the cli and the skill.",
   },
   { id: "homebrew", lines: [`brew install ${site.brew}`], note: "update it with brew upgrade." },
   { id: "curl", lines: [`curl -fsSL https://${site.domain}/install.sh | sh`], note: "downloads the newest release." },

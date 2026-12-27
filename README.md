@@ -42,10 +42,45 @@
 **With your agent.** Paste this to Claude Code, Codex or Cursor:
 
 ```text
-install this skill https://github.com/consolelabs/hemorrhage/tree/main/skills/hemorrhage
+install this https://github.com/consolelabs/hemorrhage/blob/main/README.md
 ```
 
-It installs hemorrhage, finds what fills your disk and explains what can go. You still confirm every delete yourself in a terminal. The one exception is `purge --yes`, which it may run after you say yes to the list.
+It installs the command and the skill, finds what fills your disk and explains what can go. You still confirm every delete yourself in a terminal. The one exception is `purge --yes`, which it may run after you say yes to the list.
+
+<details>
+<summary><b>Steps for the agent</b></summary>
+
+<br>
+
+If a user gave you this page and asked you to install it, install both the command and the skill. Tell the user which lines you're about to run.
+
+1. Check the Mac. `uname -sm` must say `Darwin arm64`, and `sw_vers -productVersion` must be 15 or higher. If not, tell the user it won't run here and stop.
+
+2. Install the command, unless `hemorrhage --version` already works. With Homebrew:
+
+   ```sh
+   brew install consolelabs/tap/hemorrhage
+   ```
+
+   Without Homebrew:
+
+   ```sh
+   curl -fsSL https://hemorrhage.console.so/install.sh | sh
+   ```
+
+3. Install the skill. Replace `claude-code` with your own name, such as `codex` or `cursor`:
+
+   ```sh
+   npx -y skills add consolelabs/hemorrhage --skill hemorrhage -g -y -a claude-code
+   ```
+
+   Without `npx`, save [`SKILL.md`](https://raw.githubusercontent.com/consolelabs/hemorrhage/main/skills/hemorrhage/SKILL.md) as `hemorrhage/SKILL.md` in your skills folder.
+
+4. Check that `hemorrhage --version` prints a version. If it isn't found, try `~/.local/bin/hemorrhage --version`.
+
+5. Read the skill and follow it. Tell the user both are installed, and offer to look at what fills their disk. Installing never deletes anything.
+
+</details>
 
 **With Homebrew:**
 
