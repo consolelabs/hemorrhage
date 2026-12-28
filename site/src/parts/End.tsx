@@ -3,6 +3,7 @@ import { Wordmark, mark } from "../ui/wordmark"
 import { Drips } from "./Drips"
 import { HeroDisk } from "./HeroDisk"
 import { Install } from "./Install"
+import { Tell } from "./Tell"
 
 export function End({ method, onMethod }: { method: string; onMethod: (id: string) => void }) {
   return (
@@ -25,6 +26,7 @@ export function End({ method, onMethod }: { method: string; onMethod: (id: strin
               </a>
               <span className="text-soft">for macOS on apple silicon.</span>
             </p>
+            <Tell />
             <p className="mt-[clamp(72px,9vw,128px)] max-w-[56ch] text-soft">
               <a className="link" href="https://blood-lang.org/">
                 blood
