@@ -12,11 +12,11 @@
     {
       packages.${system}.default = pkgs.stdenvNoCC.mkDerivation {
         pname = "hemorrhage";
-        version = "0.1.0";
+        version = "0.1.1";
 
         src = pkgs.fetchurl {
-          url = "https://github.com/consolelabs/hemorrhage/releases/download/v0.1.0/hemorrhage-macos-arm64.tar.gz";
-          hash = "sha256-jJXFXuUxAnYVGG2nqsOmO43Z7VoFnKMGCnAZZaZftdo=";
+          url = "https://github.com/consolelabs/hemorrhage/releases/download/v0.1.1/hemorrhage-macos-arm64.tar.gz";
+          hash = "sha256-rux2p7xsnohX0kuBrUF4S/XCFWpMMNIGepGX8gI6lrU=";
         };
         sourceRoot = ".";
 
