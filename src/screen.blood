@@ -157,16 +157,6 @@ fn has_art(stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> bool needs { hemorr
 
 fn nap(since: u64) needs { hemorrhage.mac.Sys } { let _ = hemorrhage.mac.Sys.usleep((rest(since, 33) * 1000).to_u32()) }
 
-pub fn wait(l: Look, name: str, about: str) needs { hemorrhage.mac.Sys } {
-    let size = hemorrhage.term.size()
-    let p = plan(l, size, l.moving && l.color)
-    let f = hemorrhage.term.Frame.new(l.color)
-    f.wipe()
-    f.put(p.x, p.y, size.cols - p.x - 1, l.head(name))
-    f.put(p.x, p.y + 2, size.cols - p.x - 1, l.gray(clip(about, size.cols - p.x - 1)))
-    f.send()
-}
-
 fn spread(t: f64) -> f64 { 0.5 * (1.0 - (-t * 0.4).exp()) }
 
 fn title(l: Look, name: str, p: Plan, t: f64) -> str { if p.art.rows > 0 || !l.moving || !l.color { l.head(name) } else { "${l.head(name)}  ${hemorrhage.bleed.pulse(l, t * 1.2)}" } }
@@ -175,7 +165,7 @@ pub fn watch_work(l: Look, name: str, about: str, live: hemorrhage.scan.Live, st
     let begin = stage.with { mut st => st.clock(false) }
     let was = hemorrhage.term.Size { rows: 0, cols: 0 }
     let first = true
-    let ready = false
+    let ready = l.moving && stage.with { mut st => st.is_open() }
     while live.over.load(.Acquire) == 0 {
         if pressed_stop() { live.stop.store(1, .Relaxed) }
         let now = std.perf.now_ns()
@@ -197,27 +187,31 @@ pub fn watch_work(l: Look, name: str, about: str, live: hemorrhage.scan.Live, st
 }
 
 @inline
-pub fn during<T>(show: Option<Look>, name: str, about: str, stage: std.sync.Mutex<hemorrhage.stage.Stage>, work: () -> T) -> (T, bool) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.tasks.Tasks } {
-    let live = hemorrhage.scan.Live.new()
+pub fn beside<T>(show: Option<Look>, name: str, about: str, live: hemorrhage.scan.Live, stage: std.sync.Mutex<hemorrhage.stage.Stage>, work: () -> T) -> T needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.tasks.Tasks } {
+    live.over.store(0, .Release)
     scope {
         let seen = fork { if show is .Some(l) { watch_work(l, name, about, live, stage) } }
         let got = work()
         live.over.store(1, .Release)
         seen.join_ok()
-        (got, live.stop.load(.Relaxed) != 0)
+        got
     }
+}
+
+@inline
+pub fn during<T>(show: Option<Look>, name: str, about: str, stage: std.sync.Mutex<hemorrhage.stage.Stage>, work: () -> T) -> (T, bool) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.tasks.Tasks } {
+    let live = hemorrhage.scan.Live.new()
+    let got = beside(show, name, about, live, stage) { work() }
+    (got, live.stop.load(.Relaxed) != 0)
 }
 
 pub fn watch_scan(l: Look, home: str, queue: std.sync.Mutex<hemorrhage.scan.Queue>, live: hemorrhage.scan.Live, stage: std.sync.Mutex<hemorrhage.stage.Stage>) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal } {
     let begin = stage.with { mut st => st.clock(false) }
     let was = hemorrhage.term.Size { rows: 0, cols: 0 }
     let first = true
-    let ready = false
+    let ready = l.moving && stage.with { mut st => st.is_open() }
     while live.over.load(.Acquire) == 0 {
-        if pressed_stop() {
-            live.stop.store(1, .Relaxed)
-            break
-        }
+        if pressed_stop() { live.stop.store(1, .Relaxed) }
         let now = std.perf.now_ns()
         let t = seconds(begin)
         let size = hemorrhage.term.size()
@@ -234,7 +228,7 @@ pub fn watch_scan(l: Look, home: str, queue: std.sync.Mutex<hemorrhage.scan.Queu
         f.put(p.x, p.y + 3, room, l.gray(clip("${hemorrhage.view.grouped(live.files.load(.Relaxed))} files in ${hemorrhage.view.grouped(live.dirs.load(.Relaxed))} folders", room)))
         let low = if p.x > 2 { p.foot } else { p.y + 4 }
         f.put(2, low, size.cols - 3, l.dim(middle(hemorrhage.view.short(home, here), size.cols - 4)))
-        f.put(p.x, if p.x > 2 { p.y + 5 } else { low + 1 }, room, l.gray("q quit"))
+        f.put(p.x, if p.x > 2 { p.y + 5 } else { low + 1 }, room, l.gray(if live.stop.load(.Relaxed) != 0 { "stopping" } else { "q quit" }))
         f.send()
         if first && l.moving { ready = has_art(stage) }
         first = false
@@ -242,8 +236,9 @@ pub fn watch_scan(l: Look, home: str, queue: std.sync.Mutex<hemorrhage.scan.Queu
     }
 }
 
-pub fn watch_wipe(l: Look, home: str, items: Vec<hemorrhage.scan.Item>, total: u64, live: hemorrhage.scan.Live, stage: std.sync.Mutex<hemorrhage.stage.Stage>, last: bool) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal } {
+pub fn watch_wipe(l: Look, home: str, names: Vec<str>, total: u64, live: hemorrhage.scan.Live, stage: std.sync.Mutex<hemorrhage.stage.Stage>) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal } {
     let begin = std.perf.now_ns()
+    let clock = stage.with { mut st => st.clock(false) }
     let shown = if total == 0 { 0.0 } else { std.num.min(live.files.load(.Relaxed).to_f64() / total.to_f64(), 0.99) }
     let trail = 1.0 - shown
     let was = hemorrhage.term.Size { rows: 0, cols: 0 }
@@ -253,7 +248,6 @@ pub fn watch_wipe(l: Look, home: str, items: Vec<hemorrhage.scan.Item>, total: u
         let t = seconds(begin)
         let over = live.over.load(.Acquire) != 0
         if !over && live.stop.load(.Relaxed) == 0 && pressed_stop() { live.stop.store(1, .Relaxed) }
-        if over && !last { break }
         let done = live.files.load(.Relaxed)
         let part = if over { 1.0 } else if total == 0 { 0.0 } else { std.num.min(done.to_f64() / total.to_f64(), 0.99) }
         shown += (part - shown) * 0.3
@@ -265,7 +259,7 @@ pub fn watch_wipe(l: Look, home: str, items: Vec<hemorrhage.scan.Item>, total: u
         changed(mut was, size, mut f, stage)
         let p = plan(l, size, ready)
         if p.art.rows > 0 {
-            let _ = draw(stage, mut f, p.art, hemorrhage.stage.Shot { time: t, waste: 0.5 * (1.0 - shown), flow: 1.0 - shown * 0.7, thread: p.thread })
+            let _ = draw(stage, mut f, p.art, hemorrhage.stage.Shot { time: seconds(clock), waste: 0.5 * (1.0 - shown), flow: 1.0 - shown * 0.7, thread: p.thread })
         }
         let room = size.cols - p.x - 1
         let at = live.dirs.load(.Relaxed)
@@ -277,7 +271,7 @@ pub fn watch_wipe(l: Look, home: str, items: Vec<hemorrhage.scan.Item>, total: u
         if wet { f.put(p.x, p.y + 3, room, hemorrhage.bleed.wound(l, t, level, wide)) }
         f.put(p.x, y + 3, room, l.gray(clip("${hemorrhage.view.grouped(done)} items gone", room)))
         let low = if p.x > 2 { p.foot } else { y + 4 }
-        f.put(2, low, size.cols - 3, if at < items.len() { l.dim(middle(hemorrhage.view.short(home, items[at].shown()), size.cols - 4)) } else { "" })
+        f.put(2, low, size.cols - 3, if at < names.len() { l.dim(middle(hemorrhage.view.short(home, names[at]), size.cols - 4)) } else { "" })
         f.put(p.x, if p.x > 2 { y + 5 } else { low + 1 }, room, l.gray(if room < 20 { "q stop" } else { "q stop the bleeding" }))
         f.send()
         nap(now)

@@ -16,9 +16,13 @@ pub fn summary(l: hemorrhage.screen.Look, heading: str, lines: Vec<str>) needs {
     say("\n")
 }
 
-pub fn good(l: hemorrhage.screen.Look, s: str) needs { std.sys.Stdio } { say("  ✓ ${l.gray(s)}\n") }
-pub fn would(l: hemorrhage.screen.Look, s: str) needs { std.sys.Stdio } { say("  ${l.gray("○ $s")}\n") }
-pub fn bad(l: hemorrhage.screen.Look, s: str) needs { std.sys.Stdio } { say("  ${l.red("✗")} $s\n") }
+pub fn good_line(l: hemorrhage.screen.Look, s: str) -> str { "  ✓ ${l.gray(s)}\n" }
+pub fn would_line(l: hemorrhage.screen.Look, s: str) -> str { "  ${l.gray("○ $s")}\n" }
+pub fn bad_line(l: hemorrhage.screen.Look, s: str) -> str { "  ${l.red("✗")} $s\n" }
+
+pub fn good(l: hemorrhage.screen.Look, s: str) needs { std.sys.Stdio } { say(good_line(l, s)) }
+pub fn would(l: hemorrhage.screen.Look, s: str) needs { std.sys.Stdio } { say(would_line(l, s)) }
+pub fn bad(l: hemorrhage.screen.Look, s: str) needs { std.sys.Stdio } { say(bad_line(l, s)) }
 
 pub fn stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
     let s = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }

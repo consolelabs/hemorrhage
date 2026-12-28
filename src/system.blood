@@ -513,12 +513,9 @@ fn now_there(a: hemorrhage.admin.Admin, paths: Vec<str>) -> Option<Map<str, str>
     .Some(out)
 }
 
-pub fn is_stopped(live: hemorrhage.scan.Live, watch: bool) -> bool needs { hemorrhage.mac.Sys } {
-    if watch && live.stop.load(.Relaxed) == 0 && hemorrhage.screen.pressed_stop() { live.stop.store(1, .Relaxed) }
-    live.stop.load(.Relaxed) != 0
-}
+fn is_stopped(live: hemorrhage.scan.Live) -> bool { live.stop.load(.Relaxed) != 0 }
 
-pub fn remove(c: hemorrhage.kit.Ctx, a: hemorrhage.admin.Admin, t: Thing, list: Vec<str>, dry: bool, live: hemorrhage.scan.Live, watch: bool, mut names_gone: Vec<str>) -> (u64, u64, u64) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+pub fn remove(c: hemorrhage.kit.Ctx, a: hemorrhage.admin.Admin, t: Thing, list: Vec<str>, dry: bool, live: hemorrhage.scan.Live, mut names_gone: Vec<str>) -> (u64, u64, u64) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let names = hemorrhage.shield.names()
     let bytes: u64 = 0
     let gone: u64 = 0
@@ -528,7 +525,7 @@ pub fn remove(c: hemorrhage.kit.Ctx, a: hemorrhage.admin.Admin, t: Thing, list: 
     let fresh = again(c, a, t, list, mut age)
     while from < t.all.len() {
         let to = std.num.min(from + 400, t.all.len())
-        if is_stopped(live, watch) || !a.ready() { return (bytes, gone, left + t.all.len() - from) }
+        if is_stopped(live) || !a.ready() { return (bytes, gone, left + t.all.len() - from) }
         let paths: Vec<str> = []
         for i in from..to { paths.push(t.all[i].path.clone()) }
         let before = now_there(a, paths) ?? Map.new()
@@ -545,7 +542,7 @@ pub fn remove(c: hemorrhage.kit.Ctx, a: hemorrhage.admin.Admin, t: Thing, list: 
             }
             tried.push(i)
             if dry { continue }
-            if e.dir && (is_stopped(live, watch) || !is_still_free(a, t, e)) { continue }
+            if e.dir && (is_stopped(live) || !is_still_free(a, t, e)) { continue }
             if t.label == SERVICE && !is_still_lost(c, a, e) { continue }
             if e.dir {
                 let _ = if e.boss { a.remove(e.path) } else { hemorrhage.wipe.destroy(e.path) }
@@ -555,7 +552,7 @@ pub fn remove(c: hemorrhage.kit.Ctx, a: hemorrhage.admin.Admin, t: Thing, list: 
                 let _ = hemorrhage.kit.delete_file(e.path)
             }
         }
-        if batch.len() > bare && !is_stopped(live, watch) {
+        if batch.len() > bare && !is_stopped(live) {
             if age.len() > 0 { for w in ["-maxdepth", "0", "-type", "f"] { batch.push(w.clone()) } }
             for w in age { batch.push(w.clone()) }
             if age.len() > 0 { batch.push("-delete") }

@@ -1307,14 +1307,103 @@ def notices():
     shutil.rmtree(root)
 
 
-GROUPS = [repeats, macos_files, menus, installers, histories, completions, updates, several_copies, notices, uninstalls, analyzes, saved_counts, saved_overview, statuses, late_starts, second_thoughts, purged_folders, stopping, one_password, from_the_menu]
+def silence(s, keys, done, limit=40):
+    os.write(s.fd, keys.encode())
+    at, last, worst = len(s.all), time.time(), 0
+    end = last + limit
+    while time.time() < end and done not in re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", s.all[max(at, len(s.all) - 20000):]):
+        if select.select([s.fd], [], [], 0.02)[0]:
+            try:
+                data = os.read(s.fd, 65536)
+            except OSError:
+                break
+            if not data:
+                break
+            s.all += data.decode("utf8", "replace")
+            worst = max(worst, time.time() - last)
+            last = time.time()
+    return round(max(worst, time.time() - last), 2)
+
+
+def always_moving(width):
+    git = subprocess.run(["/usr/bin/xcrun", "-f", "git"], capture_output=True, text=True, check=True).stdout.strip()
+    root, home = home_of()
+    scripts = {
+        "go": 'case "$1 $2" in "env GOCACHE") sleep 1.5; echo "$HOME/gocache" ;; "clean -cache") sleep 1.5; echo built >> "$HOME/said" ;; esac',
+        "git": f'sleep 1.5; exec "{git}" "$@"',
+    }
+    for n, text in scripts.items():
+        put(f"{home}/tools/{n}", 1)
+        open(f"{home}/tools/{n}", "w").write(f"#!/bin/bash\n{text}\n")
+        os.chmod(f"{home}/tools/{n}", 0o755)
+    env = {"PATH": f"{home}/tools:/usr/bin:/bin", "BLOOD_THREADS": width}
+    put(f"{home}/gocache/a", 7_000_000)
+    put(f"{home}/Library/Caches/com.zqtest.one/a", 300_000)
+    for n, size in (("package.json", 10), ("package-lock.json", 10), ("node_modules/.package-lock.json", 10), ("node_modules/a/x", 3_000_000)):
+        put(f"{home}/Work/shop/{n}", size)
+    subprocess.run([git, "init", "-q", f"{home}/Work/shop"], check=True)
+    for n in ("node_modules/a/x", "node_modules/.package-lock.json", "package-lock.json", "node_modules/a", "node_modules", "package.json"):
+        os.utime(f"{home}/Work/shop/{n}", (time.time() - 40 * 86400,) * 2)
+    for job, gone in (("clean", "Library/Caches/com.zqtest.one/a"), ("purge", "Work/shop/node_modules")):
+        s = With(home, *([job] if job == "clean" else [job, f"{home}/Work"]), still=False, env=env)
+        end = time.time() + 15
+        while s.all.count("\x1b[?2026h") < 3 and time.time() < end:
+            s.read()
+        quiet = silence(s, "", "path ")
+        check(f"{job} keeps moving while it scans, {width} workers", quiet < 0.7, quiet)
+        s.send("\r")
+        s.until("esc cancel")
+        quiet = silence(s, "\r", "COMPLETE")
+        check(f"{job} keeps moving from enter to the end, {width} workers", quiet < 0.7 and "REMOVING" in s.all, quiet)
+        s.finish()
+        check(f"and {job} is done", not os.path.exists(f"{home}/{gone}"), s.last())
+    check("the slow tool ran", os.path.exists(f"{home}/said"))
+    shutil.rmtree(root)
+
+
+def moving_elsewhere():
+    root, home = home_of()
+    for i in range(300):
+        os.makedirs(f"{home}/Many/{i}/in")
+        for n in range(20):
+            open(f"{home}/Many/{i}/in/{n}", "w").close()
+    for width in ("8", "2"):
+        shutil.rmtree(f"{home}/{LOGS}", ignore_errors=True)
+        s = With(home, "analyze", f"{home}/Many", still=False, env={"BLOOD_THREADS": width})
+        s.until("path ")
+        check(f"analyze shows the scan, {width} workers", "SCANNING" in s.all, s.all[-300:])
+        s.send("q")
+        s.finish()
+    app(home, "Stubborn", "com.zqtest.stubborn")
+    runs = f"{home}/Applications/Stubborn.app/Contents/MacOS/stay"
+    os.makedirs(os.path.dirname(runs), exist_ok=True)
+    subprocess.run(["/usr/bin/cc", "-x", "c", "-", "-o", runs], input="#include <signal.h>\n#include <unistd.h>\nint main(void) { signal(SIGTERM, SIG_IGN); for (int i = 0; i < 40; i++) sleep(1); return 0; }\n", text=True, check=True)
+    busy = subprocess.Popen([runs])
+    s = With(home, "uninstall", "Stubborn", still=False)
+    s.until("esc cancel")
+    quiet = silence(s, "\r", "COMPLETE")
+    check("uninstall keeps moving while an app won't quit", quiet < 0.7 and "removing Stubborn" in s.all, quiet)
+    s.finish()
+    check("and the app is gone", not os.path.exists(f"{home}/Applications/Stubborn.app") and busy.wait(5) != 0, s.last())
+    shutil.rmtree(root)
+
+
+GROUPS = [macos_files, repeats, menus, installers, histories, completions, updates, several_copies, notices, uninstalls, analyzes, saved_counts, saved_overview, statuses, late_starts, second_thoughts, purged_folders, stopping, one_password, from_the_menu, lambda: always_moving("8"), lambda: always_moving("2"), moving_elsewhere]
 if len(sys.argv) > 2 and os.environ.get("GROUP"):
     GROUPS[int(os.environ["GROUP"])]()
     sys.exit(1 if failed else 0)
-jobs = [subprocess.Popen([sys.executable, "-I", "-B", os.path.abspath(__file__), BIN], env=os.environ | {"GROUP": str(i)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for i in range(len(GROUPS))]
-bad = 0
-for job in jobs:
+
+
+def begin(i):
+    return subprocess.Popen([sys.executable, "-I", "-B", os.path.abspath(__file__), BIN], env=os.environ | {"GROUP": str(i)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def finish(job):
     print(job.communicate()[0], end="")
-    bad += job.returncode != 0
+    return job.returncode != 0
+
+
+bad = finish(begin(0))
+bad += sum(finish(job) for job in [begin(i) for i in range(1, len(GROUPS))])
 print(f"\n{bad} groups failed" if bad else "\nall passed")
 sys.exit(1 if bad else 0)

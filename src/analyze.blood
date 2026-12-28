@@ -493,7 +493,7 @@ pub fn is_kept(home: str, path: str) -> bool needs { std.sys.Fs } {
     refuses(home, if real == "/" { "/$name" } else { "$real/$name" })
 }
 
-fn toss(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, mut p: Page, mut w: World, c: hemorrhage.kit.Ctx) needs { hemorrhage.mac.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+fn toss(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, mut p: Page, mut w: World, c: hemorrhage.kit.Ctx, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let chosen: Vec<Row> = []
     for i in picked(p, p.shown(c.home)) {
         if p.rows[i].bits & hemorrhage.tree.UNREAD != 0 && p.rows[i].bytes == 0 {
@@ -520,15 +520,25 @@ fn toss(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, mut p: Page, mut
         lines.push("only the app goes. hemorrhage uninstall also takes its files.")
     }
     if !hemorrhage.pick.ask(l, mut t, "move to trash", false, lines, "move ${hemorrhage.view.count(chosen.len(), "item", "items")}, ${l.stamp(hemorrhage.view.size(sum))}", true) { return }
-    hemorrhage.screen.wait(l, "moving to trash", hemorrhage.view.count(chosen.len(), "item", "items"))
     chosen.sort_by { a, b => b.path.count("/").cmp(a.path.count("/")) }
     let log = hemorrhage.journal.plain(c.home, "analyze")
     let done: u64 = 0
     let freed: u64 = 0
     let failed = ""
-    for r in chosen {
-        let gone = !hemorrhage.config.exists(r.path)
-        if !gone && !is_kept(c.home, r.path) { gone = hemorrhage.trash.send(c.home, c.real, r.path) }
+    let live = hemorrhage.scan.Live.new()
+    let went = hemorrhage.screen.beside(show, "moving to trash", hemorrhage.view.count(chosen.len(), "item", "items"), live, stage) {
+        let all: Vec<bool> = []
+        for r in chosen {
+            if live.stop.load(.Relaxed) != 0 { break }
+            let gone = !hemorrhage.config.exists(r.path)
+            if !gone && !is_kept(c.home, r.path) { gone = hemorrhage.trash.send(c.home, c.real, r.path) }
+            all.push(gone)
+        }
+        all
+    }
+    for i in 0..went.len() {
+        let r = chosen[i]
+        let gone = went[i]
         log.audit("trash", r.bytes, if gone { "ok" } else { "error" }, r.path)
         log.row(if gone { "TRASHED" } else { "FAILED" }, r.path, if gone { hemorrhage.view.size(r.bytes) } else { "couldn't move it to the Trash" })
         if !gone {
@@ -541,6 +551,10 @@ fn toss(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, mut p: Page, mut
     }
     log.save(done, freed)
     p.on = []
+    if went.len() < chosen.len() && failed.is_empty() {
+        p.note = "stopped. moved ${hemorrhage.view.count(done, "item", "items")} to the Trash, ${hemorrhage.view.size(freed)}"
+        return
+    }
     p.note = if failed.is_empty() { "moved ${hemorrhage.view.count(done, "item", "items")} to the Trash, ${hemorrhage.view.size(freed)}" } else if done > 0 { "moved ${hemorrhage.view.count(done, "item", "items")}, couldn't move $failed" } else { "couldn't move $failed" }
 }
 
@@ -580,8 +594,12 @@ pub fn count_snapshots(text: str) -> u64 {
 fn enter(mut p: Page, mut w: World, c: hemorrhage.kit.Ctx, path: str, again: bool, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> bool needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     if path.is_empty() {
         if again || !w.surveyed {
-            let snaps = if c.real { count_snapshots(hemorrhage.tool.run(["/usr/bin/tmutil", "listlocalsnapshots", "/"], "/", 3).out) } else { 0 }
-            if !w.survey(c, again, show, stage) { return false }
+            let (ok, snaps) = scope {
+                let asked = fork { if c.real { count_snapshots(hemorrhage.tool.run(["/usr/bin/tmutil", "listlocalsnapshots", "/"], "/", 3).out) } else { 0 } }
+                let ok = w.survey(c, again, show, stage)
+                (ok, asked.join_ok())
+            }
+            if !ok { return false }
             p.snaps = snaps
         }
     } else if again || w.is_old(path, c.now) {
@@ -661,7 +679,7 @@ pub fn explore(c: hemorrhage.kit.Ctx, start: str, mut t: hemorrhage.term.Term, s
             }
             .Delete => {
                 if !p.path.is_empty() {
-                    toss(l, mut t, mut p, mut w, c)
+                    toss(l, mut t, mut p, mut w, c, show, stage)
                     fill(mut p, w, c)
                 }
             }
