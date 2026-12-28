@@ -1,6 +1,6 @@
 namespace hemorrhage
 
-pub const VERSION: str = "0.1.1"
+pub const VERSION: str = "0.1.2"
 
 pub const HELP: str = r#"hemorrhage: see what your Mac can lose
 
