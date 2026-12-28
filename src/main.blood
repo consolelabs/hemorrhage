@@ -200,7 +200,7 @@ fn proxy_set() -> str needs { std.sys.Env } {
 
 fn other(o: Options, job: Job, c: hemorrhage.kit.Ctx, mut t: hemorrhage.term.Term, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> hemorrhage.kit.Ending needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     match job {
-        .Installer => return hemorrhage.installer.perform(c, o.dry, mut t),
+        .Installer => return hemorrhage.installer.perform(c, o.dry, mut t, stage),
         .Completion => return hemorrhage.completion.perform(c, o.dry, mut t),
         .Remove => return hemorrhage.remove.perform(c, o.dry, mut t),
         .Status => {
@@ -400,19 +400,16 @@ fn find(o: Options, job: Job, home: str, given: Vec<str>, threads: u64, show: Op
     let report = hemorrhage.scan.run(home, real, job == Job.Clean, move places, threads, show, stage)
     let f = Found { report: move report, list: move list, git: "", unsure: 0, now, shut: move shut, maybe }
     if f.report.stopped { return f }
-    f.git = hemorrhage.guard.git_program()
-    let halt = hemorrhage.clean.stops_projects(f.report.items)
-    if limits.len() > 0 || halt {
-        let near: Vec<hemorrhage.scan.Item> = []
-        for it in f.report.items { if it.group != hemorrhage.clean.PROJECT || !halt && hemorrhage.config.is_inside(limits, it.shown()) { near.push(it.clone()) } }
-        f.report.items = move near
+    let ((seen, git), quit) = hemorrhage.screen.during(show, "scanning", "checking what is safe to remove", stage) {
+        let git = hemorrhage.guard.git_program()
+        let halt = hemorrhage.clean.stops_projects(f.report.items)
+        let own: Vec<hemorrhage.scan.Item> = []
+        for it in f.report.items { if it.group != hemorrhage.clean.PROJECT || limits.len() == 0 && !halt || !halt && hemorrhage.config.is_inside(limits, it.shown()) { own.push(it.clone()) } }
+        if job == Job.Clean { own = settle(home, f.list, git, now, move own) }
+        hemorrhage.guard.review(home, mut own, f.list, git)
+        (own, git)
     }
-    if job == Job.Clean { f.report.items = settle(home, f.list, f.git, now, std.mem.take(mut f.report.items)) }
-    let (seen, quit) = hemorrhage.screen.during(show, "scanning", "checking what is safe to remove", stage) {
-        let own = f.report.items.clone()
-        hemorrhage.guard.review(home, mut own, f.list, f.git)
-        own
-    }
+    f.git = move git
     f.report.items = move seen
     f.report.stopped = quit
     if quit { return f }
@@ -463,7 +460,7 @@ fn notes(l: hemorrhage.screen.Look, f: Found) -> Vec<str> {
     out
 }
 
-fn check_again(home: str, f: Found, chosen: Vec<hemorrhage.scan.Item>, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>, live: hemorrhage.scan.Live) -> Vec<hemorrhage.scan.Item> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+fn checked(home: str, f: Found, chosen: Vec<hemorrhage.scan.Item>, threads: u64, stage: std.sync.Mutex<hemorrhage.stage.Stage>, live: hemorrhage.scan.Live) -> Vec<hemorrhage.scan.Item> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let again: Vec<hemorrhage.scan.Item> = []
     for it in chosen {
         let x = it.clone()
@@ -482,7 +479,7 @@ fn check_again(home: str, f: Found, chosen: Vec<hemorrhage.scan.Item>, threads: 
         p.fill(hemorrhage.tools.is_real_home(home))
         p.still(mut again)
     }
-    let r = hemorrhage.scan.run(home, [], false, move again, threads, show, stage)
+    let r = hemorrhage.scan.run_until(home, [], false, move again, threads, .None, stage, live)
     let out = std.mem.take(mut r.items)
     for i in 0..out.len() {
         let was = chosen[i]
@@ -505,12 +502,18 @@ fn check_again(home: str, f: Found, chosen: Vec<hemorrhage.scan.Item>, threads: 
         if out[i].why.is_empty() && was.kind == hemorrhage.rules.Kind.Project && !hemorrhage.guard.is_recent(was, f.now) && hemorrhage.guard.is_recent(out[i], f.now) { out[i].why = "changed just now" }
     }
     keep_after_unread(mut out)
-    if r.stopped {
+    if !r.stopped { hemorrhage.guard.review(home, mut out, f.list, f.git) }
+    if !r.stopped { check_projects(home, f.list, f.git, mut out) }
+    out
+}
+
+fn check_again(home: str, name: str, f: Found, chosen: Vec<hemorrhage.scan.Item>, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>, live: hemorrhage.scan.Live) -> Vec<hemorrhage.scan.Item> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let eye = hemorrhage.scan.Live.new()
+    let out = hemorrhage.screen.beside(show, name, "checking that nothing changed", eye, stage) { checked(home, f, chosen, threads, stage, eye) }
+    if eye.stop.load(.Relaxed) != 0 {
         live.stop.store(1, .Relaxed)
         for i in 0..out.len() { out[i].why = "stopped" }
     }
-    if !r.stopped { hemorrhage.guard.review(home, mut out, f.list, f.git) }
-    if !r.stopped { check_projects(home, f.list, f.git, mut out) }
     out
 }
 
@@ -623,7 +626,7 @@ fn picked_from(it: hemorrhage.scan.Item, at: u64, later: Vec<(u64, u64)>) -> Vec
     out
 }
 
-fn remove_batch(home: str, f: Found, mut batch: Vec<hemorrhage.scan.Item>, mut last: u64, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>, live: hemorrhage.scan.Live, total: u64) -> Vec<hemorrhage.wipe.Count> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+fn remove_batch(home: str, f: Found, mut batch: Vec<hemorrhage.scan.Item>, mut last: u64, from: u64, threads: u64, stage: std.sync.Mutex<hemorrhage.stage.Stage>, live: hemorrhage.scan.Live) -> Vec<hemorrhage.wipe.Count> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let sums: Vec<hemorrhage.wipe.Count> = std.Vec.filled(batch.len(), hemorrhage.wipe.Count { gone: 0, left: 0 })
     let went: Vec<Vec<str>> = []
     for _ in batch { went.push([]) }
@@ -632,7 +635,9 @@ fn remove_batch(home: str, f: Found, mut batch: Vec<hemorrhage.scan.Item>, mut l
     let now = batch.clone()
     loop {
         let later: Vec<(u64, u64)> = []
-        let got = hemorrhage.wipe.run(home, now, threads, show, stage, live, total, last + FRESH, mut later)
+        let places: Vec<u64> = []
+        for i in at { places.push(from + i) }
+        let got = hemorrhage.wipe.run(home, now, places, threads, live, last + FRESH, mut later)
         let waits: std.Set<(u64, u64)> = std.Set.new()
         for x in later { let _ = waits.insert(x) }
         for i in 0..now.len() {
@@ -670,16 +675,13 @@ fn remove_batch(home: str, f: Found, mut batch: Vec<hemorrhage.scan.Item>, mut l
             at.push(next_at[i])
         } }
         if now.len() == 0 { break }
-        let _ = hemorrhage.system.is_stopped(live, show.is_some())
     }
     for i in 0..batch.len() { if batch[i].picks.len() > 0 && batch[i].why.is_empty() { batch[i].picks = went[i].clone() } }
     sums
 }
 
-fn remove_all(home: str, f: Found, mut sure: Vec<hemorrhage.scan.Item>, since: u64, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>, live: hemorrhage.scan.Live) -> Vec<hemorrhage.wipe.Count> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+fn remove_all(home: str, f: Found, mut sure: Vec<hemorrhage.scan.Item>, since: u64, threads: u64, stage: std.sync.Mutex<hemorrhage.stage.Stage>, live: hemorrhage.scan.Live) -> Vec<hemorrhage.wipe.Count> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let out: Vec<hemorrhage.wipe.Count> = []
-    let total: u64 = 0
-    for it in sure { total += it.files }
     let last = since
     let from: u64 = 0
     while from < sure.len() {
@@ -700,15 +702,12 @@ fn remove_all(home: str, f: Found, mut sure: Vec<hemorrhage.scan.Item>, since: u
         }
         let links = if batch[0].why.is_empty() { hemorrhage.tools.brew_links(batch[0]) } else { [] }
         for i in 0..batch.len() { lost[i] = if batch[i].why.is_empty() { lost[i] - batch[i].picks.len() } else { 0 } }
-        let _ = hemorrhage.system.is_stopped(live, show.is_some())
-        let got = remove_batch(home, f, mut batch, mut last, threads, show, stage, live, total)
+        let got = remove_batch(home, f, mut batch, mut last, from, threads, stage, live)
         for i in 0..got.len() { out.push(hemorrhage.wipe.Count { gone: got[i].gone, left: got[i].left + lost[i] }) }
         hemorrhage.tools.put_back(links)
         for i in from..to { sure[i] = batch[i - from].clone() }
         from = to
     }
-    live.over.store(1, .Release)
-    if show is .Some(look) { if sure.len() > 0 { hemorrhage.screen.watch_wipe(look, home, sure, total, live, stage, true) } }
     out
 }
 
@@ -717,28 +716,46 @@ fn finish(o: Options, name: str, l: hemorrhage.screen.Look, home: str, a: hemorr
     for it in all { if hemorrhage.system.index(it).is_none() { chosen.push(it.clone()) } }
     let live = hemorrhage.scan.Live.new()
     let since = std.perf.now_ns()
-    let sure = check_again(home, f, chosen, threads, show, stage, live)
+    let sure = check_again(home, name, f, chosen, threads, show, stage, live)
     let counts: Vec<hemorrhage.wipe.Count> = []
     if o.dry {
         for it in sure { counts.push(hemorrhage.wipe.Count { gone: 0, left: if it.why.is_empty() { 0 } else { 1 } }) }
     } else {
-        counts = remove_all(home, f, mut sure, since, std.num.min(threads, 4), show, stage, live)
-        measure_tools(home, mut sure, counts, threads, stage, f.now)
+        let names: Vec<str> = []
+        let total: u64 = 0
+        for it in sure {
+            names.push(it.shown())
+            total += it.files
+        }
+        live.over.store(0, .Release)
+        counts = scope {
+            let seen = fork { if show is .Some(look) { if names.len() > 0 { hemorrhage.screen.watch_wipe(look, home, names, total, live, stage) } } }
+            let got = remove_all(home, f, mut sure, since, std.num.min(threads, 4), stage, live)
+            measure_tools(home, mut sure, got, threads, stage, f.now)
+            live.over.store(1, .Release)
+            seen.join_ok()
+            got
+        }
     }
     if chosen.len() < all.len() {
-        if show is .Some(look) { hemorrhage.screen.wait(look, name, if o.dry { "checking macOS files" } else { "removing macOS files" }) }
         let c = context(l, home, threads)
-        for it in all { if hemorrhage.system.index(it) is .Some(n) {
-            let x = it.clone()
-            let names: Vec<str> = []
-            let halted = hemorrhage.system.is_stopped(live, show.is_some())
-            let (bytes, gone, left) = if halted { (0u64, 0u64, 1u64) } else { hemorrhage.system.remove(c, a, f.things[n], f.list, o.dry, live, show.is_some(), mut names) }
-            x.picks = move names
-            x.bytes = bytes
-            if gone == 0 { x.why = if live.stop.load(.Relaxed) != 0 { "stopped" } else if a.ready() { "it changed, or macOS refused" } else { "it needs your password" } }
-            sure.push(move x)
-            counts.push(hemorrhage.wipe.Count { gone, left })
-        } }
+        let more = hemorrhage.screen.beside(show, name, if o.dry { "checking macOS files" } else { "removing macOS files" }, live, stage) {
+            let out: Vec<(hemorrhage.scan.Item, hemorrhage.wipe.Count)> = []
+            for it in all { if hemorrhage.system.index(it) is .Some(n) {
+                let x = it.clone()
+                let names: Vec<str> = []
+                let (bytes, gone, left) = if live.stop.load(.Relaxed) != 0 { (0u64, 0u64, 1u64) } else { hemorrhage.system.remove(c, a, f.things[n], f.list, o.dry, live, mut names) }
+                x.picks = move names
+                x.bytes = bytes
+                if gone == 0 { x.why = if live.stop.load(.Relaxed) != 0 { "stopped" } else if a.ready() { "it changed, or macOS refused" } else { "it needs your password" } }
+                out.push((move x, hemorrhage.wipe.Count { gone, left }))
+            } }
+            out
+        }
+        for x in more {
+            sure.push(x.0.clone())
+            counts.push(x.1)
+        }
     }
     let log = hemorrhage.journal.begin(home, name, o.dry)
     let bytes: u64 = 0

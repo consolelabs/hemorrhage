@@ -84,7 +84,7 @@ pub fn open_checked(home: str, it: hemorrhage.scan.Item) -> i32 needs { hemorrha
     -1
 }
 
-pub fn run(home: str, items: Vec<hemorrhage.scan.Item>, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>, live: hemorrhage.scan.Live, total: u64, until: u64, mut later: Vec<(u64, u64)>) -> Vec<Count> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Process, std.tasks.Tasks } {
+pub fn run(home: str, items: Vec<hemorrhage.scan.Item>, places: Vec<u64>, threads: u64, live: hemorrhage.scan.Live, until: u64, mut later: Vec<(u64, u64)>) -> Vec<Count> needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Process, std.tasks.Tasks } {
     let names_kept = hemorrhage.shield.names()
     let counts: Vec<Count> = []
     let tasks: Vec<Task> = []
@@ -124,32 +124,22 @@ pub fn run(home: str, items: Vec<hemorrhage.scan.Item>, threads: u64, show: Opti
         let _ = hemorrhage.mac.Sys.close(fd)
     }
     let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
-    live.over.store(0, .Release)
-    let extra: u64 = if show.is_some() { 1 } else { 0 }
-    let finished: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
-    if tasks.len() == 0 { live.over.store(1, .Release) }
-    let parts = std.tasks.for_n_bounded(threads + extra, threads + extra) { i =>
+    let parts = std.tasks.for_n_bounded(threads, threads) { _ =>
         let mine = Part { counts: [], later: [] }
-        if i == threads {
-            if show is .Some(look) { hemorrhage.screen.watch_wipe(look, home, items, total, live, stage, false) }
-            return mine
-        }
         let own: Vec<u8> = std.Vec.filled(hemorrhage.mac.BUFFER, 0u8)
         loop {
             let at = next.fetch_add(1, .Relaxed)
             if at >= tasks.len() { break }
             let item = tasks[at].item
-            live.dirs.store(item, .Relaxed)
+            live.dirs.store(places[item], .Relaxed)
             let c = Count { gone: 0, left: 0 }
             if items[item].run.len() > 0 {
                 if live.stop.load(.Relaxed) != 0 || hemorrhage.tool.run(items[item].run, "/", 120).code != 0 { c.left += 1 }
                 mine.counts.push((item, c))
-                if finished.fetch_add(1, .AcqRel) + 1 == tasks.len() { live.over.store(1, .Release) }
                 continue
             }
             if !tasks[at].base.is_empty() && live.stop.load(.Relaxed) == 0 && std.perf.now_ns() > until {
                 mine.later.push((item, tasks[at].pick))
-                if finished.fetch_add(1, .AcqRel) + 1 == tasks.len() { live.over.store(1, .Release) }
                 continue
             }
             let fd = open_checked(home, items[item])
@@ -164,7 +154,6 @@ pub fn run(home: str, items: Vec<hemorrhage.scan.Item>, threads: u64, show: Opti
                 let _ = hemorrhage.mac.Sys.close(fd)
             }
             mine.counts.push((item, c))
-            if finished.fetch_add(1, .AcqRel) + 1 == tasks.len() { live.over.store(1, .Release) }
         }
         mine
     }

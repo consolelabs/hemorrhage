@@ -370,7 +370,6 @@ fn work(devs: Vec<u32>, wide: bool, queue: std.sync.Mutex<Queue>, live: Live) ->
             queue.with { mut q => q.jobs.append_move(move give) }
         }
     }
-    live.over.store(1, .Release)
     std.mem.replace(mut l.sum, empty())
 }
 
@@ -406,34 +405,7 @@ fn jobs_of(it: Item, at: u64) -> Vec<Job> {
 
 fn is_output(name: str) -> bool { name == ".next" || name == "__pycache__" || name == ".dart_tool" }
 
-pub fn run(home: str, roots: Vec<str>, wide: bool, move places: Vec<Item>, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> Report needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Fs, std.tasks.Tasks } {
-    let start = std.perf.now_ns()
-    let q = Queue { jobs: [], busy: 0, items: [blank()], here: "", known: std.Set.new(), wide }
-    let devs: Vec<u32> = []
-    for i in 0..roots.len() {
-        devs.push(if hemorrhage.mac.ident_at(roots[i]) is .Some(id) { id.dev } else { 0 })
-        if wide && (is_skipped(hemorrhage.rules.split_last(roots[i]).1) || is_output(hemorrhage.rules.split_last(roots[i]).1) || hemorrhage.mac.is_remote(roots[i])) { continue }
-        q.jobs.push(Job { path: roots[i].clone(), item: SEARCH, root: i })
-    }
-    for it in move places {
-        let at = q.items.len()
-        q.jobs.append_move(jobs_of(it, at))
-        q.items.push(it)
-    }
-    let queue = std.sync.Mutex.new(move q)
-    let live = Live.new()
-    let extra: u64 = if show.is_some() { 1 } else { 0 }
-    let sums = std.tasks.for_n_bounded(threads + extra, threads + extra) { i =>
-        if i == threads {
-            if show is .Some(look) { hemorrhage.screen.watch_scan(look, home, queue, live, stage) }
-            empty()
-        } else {
-            work(devs, wide, queue, live)
-        }
-    }
-    let stopped = live.stop.load(.Relaxed) != 0
-    let end = std.sync.Mutex.into_inner(move queue)
-    let items = std.mem.take(mut end.items)
+fn gather(move items: Vec<Item>, sums: Vec<Sum>, alone: bool, start: u64, stopped: bool) -> Report {
     let report = Report { items: [], files: 0, dirs: 0, errors: 0, took_ms: 0, stopped }
     let lost: std.Set<u64> = std.Set.new()
     let ties: Map<(u64, u64, u32, bool), (u32, u32, u64)> = Map.new()
@@ -461,10 +433,42 @@ pub fn run(home: str, roots: Vec<str>, wide: bool, move places: Vec<Item>, threa
     }
     let first = true
     for it in move items {
-        if first { first = false } else if roots.len() == 0 || (it.kind != hemorrhage.rules.Kind.Project && it.group != hemorrhage.clean.PROJECT) || !lost.contains(it.root) { report.items.push(it) }
+        if first { first = false } else if alone || (it.kind != hemorrhage.rules.Kind.Project && it.group != hemorrhage.clean.PROJECT) || !lost.contains(it.root) { report.items.push(it) }
     }
     report.lost = lost.len()
     report.took_ms = (std.perf.now_ns() - start) / 1000000
+    report
+}
+
+pub fn run(home: str, roots: Vec<str>, wide: bool, move places: Vec<Item>, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> Report needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Fs, std.tasks.Tasks } {
+    run_until(home, roots, wide, move places, threads, show, stage, Live.new())
+}
+
+pub fn run_until(home: str, roots: Vec<str>, wide: bool, move places: Vec<Item>, threads: u64, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>, live: Live) -> Report needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Fs, std.tasks.Tasks } {
+    let start = std.perf.now_ns()
+    let q = Queue { jobs: [], busy: 0, items: [blank()], here: "", known: std.Set.new(), wide }
+    let devs: Vec<u32> = []
+    for i in 0..roots.len() {
+        devs.push(if hemorrhage.mac.ident_at(roots[i]) is .Some(id) { id.dev } else { 0 })
+        if wide && (is_skipped(hemorrhage.rules.split_last(roots[i]).1) || is_output(hemorrhage.rules.split_last(roots[i]).1) || hemorrhage.mac.is_remote(roots[i])) { continue }
+        q.jobs.push(Job { path: roots[i].clone(), item: SEARCH, root: i })
+    }
+    for it in move places {
+        let at = q.items.len()
+        q.jobs.append_move(jobs_of(it, at))
+        q.items.push(it)
+    }
+    let queue = std.sync.Mutex.new(move q)
+    let report = scope {
+        let seen = fork { if show is .Some(look) { hemorrhage.screen.watch_scan(look, home, queue, live, stage) } }
+        let sums = std.tasks.for_n_bounded(threads, threads) { _ => work(devs, wide, queue, live) }
+        let items = queue.with { mut q => std.mem.take(mut q.items) }
+        let out = gather(move items, sums, roots.len() == 0, start, live.stop.load(.Relaxed) != 0)
+        if show.is_some() { live.over.store(1, .Release) }
+        seen.join_ok()
+        out
+    }
+    let _ = std.sync.Mutex.into_inner(move queue)
     report
 }
 

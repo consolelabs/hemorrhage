@@ -26,6 +26,8 @@ pub fn Stage.ready(mut s: Stage) -> bool needs { hemorrhage.metal.Metal } {
     s.gpu.is_some()
 }
 
+pub fn Stage.is_open(s: Stage) -> bool { s.gpu.is_some() }
+
 pub fn Stage.forget(mut s: Stage) { s.area = NOWHERE }
 
 pub fn Stage.clock(mut s: Stage, fresh: bool) -> u64 {

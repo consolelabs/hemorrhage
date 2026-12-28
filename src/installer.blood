@@ -173,9 +173,11 @@ pub fn drop(c: hemorrhage.kit.Ctx, files: Vec<File>, dry: bool) -> u8 needs { he
     if whole { 0 } else { 1 }
 }
 
-pub fn perform(c: hemorrhage.kit.Ctx, dry: bool, mut t: hemorrhage.term.Term) -> hemorrhage.kit.Ending needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
-    hemorrhage.screen.wait(c.look, "installer", "looking for installer files")
-    let files = find(c.home)
+pub fn perform(c: hemorrhage.kit.Ctx, dry: bool, mut t: hemorrhage.term.Term, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> hemorrhage.kit.Ending needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let show: Option<hemorrhage.screen.Look> = if std.tasks.Tasks.width() > 1 { .Some(c.look) } else { .None }
+    let _ = stage.with { mut st => st.clock(true) }
+    let (files, quit) = hemorrhage.screen.during(show, "installer", "looking for installer files", stage) { find(c.home) }
+    if quit { return .Left { note: "nothing was deleted." } }
     if files.len() == 0 {
         t.close()
         hemorrhage.kit.summary(c.look, "installer complete", ["no installer files found.", c.look.gray("${hemorrhage.view.size(hemorrhage.mac.free_space(c.home))} free")])

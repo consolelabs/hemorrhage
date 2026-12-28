@@ -10,7 +10,9 @@ pub struct Plan { app: hemorrhage.apps.App, inner: Vec<str>, twin: str, unsure: 
 
 struct World { casks: Vec<(str, str)>, brew: str, cache: str }
 
-pub struct Outcome { done: Vec<str>, failed: Vec<str>, bytes: u64, removed: Vec<str>, alive: Vec<str>, casks: u64, stopped: bool }
+pub struct Outcome { done: Vec<str>, failed: Vec<str>, bytes: u64, removed: Vec<str>, alive: Vec<str>, casks: u64, said: Vec<str> = [] }
+
+pub struct Told { said: Vec<str>, heading: str, lines: Vec<str>, code: u8 }
 
 fn ident(path: str) -> str needs { std.sys.Fs } { if hemorrhage.kit.stat(path) is .Some(s) { "${s.dev}:${s.inode}" } else { "" } }
 
@@ -419,7 +421,7 @@ fn remove_one(c: hemorrhage.kit.Ctx, boss: hemorrhage.admin.Admin, w: World, wis
         if why.is_empty() && !p.boss && hemorrhage.config.exists(a.path) && (!put_away(c, a.path, wish.forever) || hemorrhage.config.exists(a.path)) { why = if wish.forever { "macOS refused" } else { "it couldn't go to the Trash. nothing was deleted" } }
     }
     if !why.is_empty() {
-        hemorrhage.kit.bad(l, "${a.name} stays: $why.")
+        out.said.push(hemorrhage.kit.bad_line(l, "${a.name} stays: $why."))
         log.row("FAILED", a.path, why)
         log.audit(mode, p.bytes, "error", a.path)
         out.failed.push(a.name.clone())
@@ -427,7 +429,7 @@ fn remove_one(c: hemorrhage.kit.Ctx, boss: hemorrhage.admin.Admin, w: World, wis
     }
     log.row(if wish.dry { "WOULD REMOVE" } else { "REMOVED" }, a.path, hemorrhage.view.size(p.bytes))
     log.audit(mode, p.bytes, fine, a.path)
-    if wish.dry { hemorrhage.kit.would(l, "$short, ${hemorrhage.view.size(p.bytes)}") } else { hemorrhage.kit.good(l, "$short, ${hemorrhage.view.size(p.bytes)}") }
+    out.said.push(if wish.dry { hemorrhage.kit.would_line(l, "$short, ${hemorrhage.view.size(p.bytes)}") } else { hemorrhage.kit.good_line(l, "$short, ${hemorrhage.view.size(p.bytes)}") })
     out.done.push(a.name.clone())
     out.bytes += p.bytes
     out.removed.push(a.path.clone())
@@ -453,11 +455,11 @@ fn remove_one(c: hemorrhage.kit.Ctx, boss: hemorrhage.admin.Admin, w: World, wis
         log.audit(if wish.forever { "permanent" } else { "trash" }, x.bytes, if stays.is_empty() { fine } else { "error" }, x.path)
         if !stays.is_empty() {
             log.row("KEPT", x.path, stays)
-            hemorrhage.kit.bad(l, "$name stays: $stays.")
+            out.said.push(hemorrhage.kit.bad_line(l, "$name stays: $stays."))
             continue
         }
         log.row(if wish.dry { "WOULD REMOVE" } else { "REMOVED" }, x.path, hemorrhage.view.size(x.bytes))
-        if wish.dry { hemorrhage.kit.would(l, "$name, ${hemorrhage.view.size(x.bytes)}") } else { hemorrhage.kit.good(l, "$name, ${hemorrhage.view.size(x.bytes)}") }
+        out.said.push(if wish.dry { hemorrhage.kit.would_line(l, "$name, ${hemorrhage.view.size(x.bytes)}") } else { hemorrhage.kit.good_line(l, "$name, ${hemorrhage.view.size(x.bytes)}") })
         out.removed.push(x.path.clone())
         out.bytes += x.bytes
     }
@@ -536,12 +538,19 @@ fn hints(c: hemorrhage.kit.Ctx, gone: Vec<str>, names: Vec<str>) -> Vec<str> nee
     out
 }
 
-fn act(c: hemorrhage.kit.Ctx, boss: hemorrhage.admin.Admin, w: World, wish: Wish, plans: Vec<Plan>) -> u8 needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+fn act(c: hemorrhage.kit.Ctx, boss: hemorrhage.admin.Admin, w: World, wish: Wish, plans: Vec<Plan>, live: hemorrhage.scan.Live) -> Told needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let l = c.look
-    let out = Outcome { done: [], failed: [], bytes: 0, removed: [], alive: [], casks: 0, stopped: false }
+    let out = Outcome { done: [], failed: [], bytes: 0, removed: [], alive: [], casks: 0 }
     let log = hemorrhage.journal.begin(c.home, "uninstall", wish.dry)
-    hemorrhage.kit.say("\n")
-    for p in plans { remove_one(c, boss, w, wish, p, mut log, mut out) }
+    for p in plans {
+        if live.stop.load(.Relaxed) == 0 {
+            remove_one(c, boss, w, wish, p, mut log, mut out)
+        } else {
+            out.said.push(hemorrhage.kit.bad_line(l, "${p.app.name} stays: stopped."))
+            log.row("SKIPPED", p.app.path, "stopped")
+            out.failed.push(p.app.name.clone())
+        }
+    }
     log.save(out.removed.len(), out.bytes)
     let kept: u64 = 0
     for p in plans { if out.done.contains(p.app.name) { kept += p.system.len() } }
@@ -558,8 +567,13 @@ fn act(c: hemorrhage.kit.Ctx, boss: hemorrhage.admin.Admin, w: World, wish: Wish
         if notes.len() > 0 { lines.push(l.gray("still mentioned in ${std.text.join(notes, ", ")}")) }
         if out.casks > 0 { let _ = hemorrhage.tool.run([w.brew.clone(), "autoremove"], "/", 30) }
     }
-    hemorrhage.kit.summary(l, if wish.dry { "dry run" } else if out.failed.len() > 0 { "uninstall incomplete" } else { "uninstall complete" }, lines)
-    if out.failed.len() > 0 { 1 } else { 0 }
+    Told { said: out.said.clone(), heading: if wish.dry { "dry run" } else if out.failed.len() > 0 { "uninstall incomplete" } else { "uninstall complete" }, lines, code: if out.failed.len() > 0 { 1 } else { 0 } }
+}
+
+fn report(l: hemorrhage.screen.Look, x: Told) -> u8 needs { std.sys.Stdio } {
+    hemorrhage.kit.say("\n${std.text.join(x.said, "")}")
+    hemorrhage.kit.summary(l, x.heading, x.lines)
+    x.code
 }
 
 fn show_list(c: hemorrhage.kit.Ctx, w: World, json: bool, stage: std.sync.Mutex<hemorrhage.stage.Stage>) needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
@@ -651,10 +665,11 @@ pub fn perform(c: hemorrhage.kit.Ctx, wish: Wish, mut t: hemorrhage.term.Term, s
             return .Done { code: 1 }
         }
     }
-    t.close()
-    let code = act(c, boss, w, wish, plans)
+    let live = hemorrhage.scan.Live.new()
+    let told = hemorrhage.screen.beside(show, "uninstall", "${if wish.dry { "checking" } else { "removing" }} ${if plans.len() == 1 { hemorrhage.journal.escape(plans[0].app.name) } else { hemorrhage.view.count(plans.len(), "app", "apps") }}", live, stage) { act(c, boss, w, wish, plans, live) }
     boss.end()
-    .Done { code }
+    t.close()
+    .Done { code: report(l, told) }
 }
 
 pub fn print(c: hemorrhage.kit.Ctx, wish: Wish, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> u8 needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
@@ -680,5 +695,5 @@ pub fn print(c: hemorrhage.kit.Ctx, wish: Wish, stage: std.sync.Mutex<hemorrhage
     let plans = plan_all(c, w, chosen, wish.data, stage)
     hemorrhage.kit.say("\n")
     for x in lines(c.look, c.home, plans, wish.forever, 120) { hemorrhage.kit.say("  $x\n") }
-    act(c, hemorrhage.admin.of(c.home, c.real), w, wish, plans)
+    report(c.look, act(c, hemorrhage.admin.of(c.home, c.real), w, wish, plans, hemorrhage.scan.Live.new()))
 }
