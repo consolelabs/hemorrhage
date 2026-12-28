@@ -1,6 +1,6 @@
 namespace hemorrhage.journal
 
-pub struct Run { home: str, field: str, text: str, deletions: str, name: str, id: str }
+pub struct Run { home: str, field: str, text: str, deletions: str, name: str, id: str, gone: Vec<str> = [] }
 
 pub const LIMIT: u64 = 5242880
 
@@ -75,6 +75,7 @@ pub fn plain(home: str, name: str) -> Run { Run { home: home.clone(), field: nam
 
 pub fn Run.row(mut r: Run, action: str, path: str, detail: str) needs { std.sys.Clock } {
     let tail = if detail.is_empty() { "" } else { " (${escape(detail)})" }
+    if action == "REMOVED" || action == "TRASHED" { r.gone.push(if path.starts_with("/") { path.clone() } else { "/" }) }
     r.text.push("[${moment(std.sys.Clock.wall().ns)}] [${r.field}] $action ${escape(path)}$tail\n")
 }
 
@@ -102,4 +103,5 @@ pub fn Run.save(mut r: Run, items: u64, bytes: u64) needs { std.sys.Fs, std.sys.
     if !r.id.is_empty() { r.text.push("# ========== ${r.field} session ended at ${moment(std.sys.Clock.wall().ns)}, $items items, ${hemorrhage.view.size(bytes)} ==========\n") }
     add(r.home, "operations.log", r.text)
     add(r.home, "deletions.log", r.deletions)
+    if !r.name.ends_with("-dry-run") { hemorrhage.counts.forget(r.home, r.gone) }
 }

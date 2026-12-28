@@ -220,6 +220,15 @@ fn listed_roots(home: str, whole: bool) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
+fn folders_in(id: str) -> hemorrhage.tool.Got needs { std.sys.Fs, std.sys.Process } {
+    let list = "/var/db/receipts/$id.bom"
+    if hemorrhage.config.is_file(list) {
+        let got = hemorrhage.tool.run(["/usr/bin/lsbom", "-s", "-d", list], "/", 8)
+        if got.code == 0 { return got }
+    }
+    hemorrhage.tool.run(["/usr/sbin/pkgutil", "--only-dirs", "--files", id.clone()], "/", 8)
+}
+
 fn from_receipts(mut unsure: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let got = hemorrhage.tool.run(["/usr/sbin/pkgutil", "--pkgs"], "/", 3)
     let ids: Vec<str> = []
@@ -227,13 +236,13 @@ fn from_receipts(mut unsure: str) -> Vec<str> needs { std.sys.Fs, std.sys.Proces
     if got.code != 0 { unsure = "installer receipts" }
     let found = std.tasks.for_n_bounded(ids.len(), 8) { i =>
         let place = hemorrhage.tool.run(["/usr/sbin/pkgutil", "--pkg-info", ids[i].clone()], "/", 3)
-        let files = hemorrhage.tool.run(["/usr/sbin/pkgutil", "--only-dirs", "--files", ids[i].clone()], "/", 8)
+        let files = folders_in(ids[i])
         let base = "/"
         for l in place.out.split("\n") { if l.starts_with("location: ") { base = "/${l[10..l.len()]}/" } }
         let mine: Vec<str> = [if files.code == 0 { "" } else { "?" }]
         for l in files.out.split("\n") {
             let at = l.find(".app") ?? l.len()
-            if at < l.len() && (at + 4 == l.len() || l.byte(at + 4) == '/') { mine.push("$base${l[0..at + 4]}".replace("///", "/").replace("//", "/")) }
+            if at < l.len() && (at + 4 == l.len() || l.byte(at + 4) == '/') { mine.push("$base/${if l.starts_with("./") { l[2..at + 4] } else { l[0..at + 4] }}".replace("///", "/").replace("//", "/")) }
         }
         mine
     }

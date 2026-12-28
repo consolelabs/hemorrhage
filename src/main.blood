@@ -1,6 +1,6 @@
 namespace hemorrhage
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.1.1"
 
 pub const HELP: str = r#"hemorrhage: see what your Mac can lose
 
@@ -266,6 +266,7 @@ fn session(o: Options, l: hemorrhage.screen.Look, home: str, roots: Vec<str>, th
     let t = hemorrhage.term.open(l.color, l.moving)
     let a = hemorrhage.admin.of(home, hemorrhage.tools.is_real_home(home))
     let own = o.clone()
+    if o.job == Job.Menu { hemorrhage.update.ask(context(l, home, threads)) }
     let early = o.job == Job.Menu || (o.job == Job.Clean && (o.dry || can_delete_here(home))) || (o.job == Job.Uninstall && !o.dry && !o.list)
     if early {
         match a.ask(l, mut t, if o.job == Job.Menu { "hemorrhage" } else if o.job == Job.Clean { "clean" } else { "uninstall" }, reason(o, o.job), true) {
@@ -292,7 +293,7 @@ fn rounds(o: Options, l: hemorrhage.screen.Look, home: str, roots: Vec<str>, thr
         let picked = job == Job.Menu
         let ending: hemorrhage.kit.Ending = .Done { code: 0 }
         if picked {
-            match hemorrhage.menu.run(l, mut t, stage) {
+            match hemorrhage.menu.run(l, mut t, stage, hemorrhage.update.news(home)) {
                 .Clean => job = .Clean,
                 .Purge => job = .Purge,
                 .Uninstall => job = .Uninstall,
@@ -306,6 +307,10 @@ fn rounds(o: Options, l: hemorrhage.screen.Look, home: str, roots: Vec<str>, thr
                 .Version => {
                     t.close()
                     say("\n  hemorrhage $VERSION\n\n")
+                }
+                .Update => {
+                    t.close()
+                    return hemorrhage.update.run(context(l, home, threads), false)
                 }
                 .Quit => {
                     t.close()

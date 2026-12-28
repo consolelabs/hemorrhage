@@ -1,7 +1,7 @@
 namespace hemorrhage.menu
 
 @derive(Copy, Eq)
-pub enum Choice { Clean, Uninstall, Analyze, Status, Purge, Installer, More, Version, Quit }
+pub enum Choice { Clean, Uninstall, Analyze, Status, Purge, Installer, More, Version, Update, Quit }
 
 pub const COUNT: u64 = 6
 
@@ -32,7 +32,7 @@ fn place(size: hemorrhage.term.Size) -> hemorrhage.stage.Area {
 
 fn is_big(size: hemorrhage.term.Size) -> bool { size.cols >= hemorrhage.mark.WIDTH + 4 && size.rows >= 18 }
 
-fn text(l: hemorrhage.screen.Look, at: u64, size: hemorrhage.term.Size, wide: u64, mut f: hemorrhage.term.Frame) {
+fn text(l: hemorrhage.screen.Look, at: u64, size: hemorrhage.term.Size, wide: u64, news: str, mut f: hemorrhage.term.Frame) {
     let big = is_big(size)
     let y: u64 = if size.rows < 13 { 0 } else { 1 }
     if big {
@@ -52,9 +52,10 @@ fn text(l: hemorrhage.screen.Look, at: u64, size: hemorrhage.term.Size, wide: u6
     for i in top..top + room { f.put(2, y + i - top, wide, option(l, i, at == i, wide)) }
     y += room + (if size.rows >= 13 { 1u64 } else { 0 })
     f.put(2, y, wide, l.gray(if wide < 37 { "↑↓  enter  q quit" } else { "↑↓  enter  m more  v version  q quit" }))
+    if !news.is_empty() && wide >= 29 && y + 1 < size.rows { f.put(2, y + 1, wide, "${l.red(news)} is out. ${l.gray("u update")}") }
 }
 
-pub fn run(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> Choice needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal } {
+pub fn run(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, stage: std.sync.Mutex<hemorrhage.stage.Stage>, news: str) -> Choice needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal } {
     let at: u64 = 0
     let begin = std.perf.now_ns()
     let was = (0u64, 0u64)
@@ -72,7 +73,7 @@ pub fn run(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, stage: std.sy
             }
             let area = place(size)
             let time = if l.moving { hemorrhage.screen.seconds(begin) } else { 6.0 }
-            if resized || dirty { text(l, at, size, std.num.min(43, size.cols - 3), mut f) }
+            if resized || dirty { text(l, at, size, std.num.min(43, size.cols - 3), news, mut f) }
             if l.color && is_big(size) { f.put(2, 1 + hemorrhage.mark.HEIGHT, hemorrhage.mark.WIDTH, hemorrhage.bleed.title(l, time)) }
             if !first && area.rows > 0 {
                 let _ = hemorrhage.screen.draw(stage, mut f, area, hemorrhage.stage.Shot { time, waste: 0.2, flow: 0.12, light: std.num.min(time * 1.4, 1.0) })
@@ -96,6 +97,7 @@ pub fn run(l: hemorrhage.screen.Look, mut t: hemorrhage.term.Term, stage: std.sy
                 if c >= '1' && c <= '6' { return choice((c - '1').to_u64()) }
                 if c == 'm' || c == 'M' { return .More }
                 if c == 'v' || c == 'V' { return .Version }
+                if (c == 'u' || c == 'U') && !news.is_empty() { return .Update }
             }
             _ => (),
         }

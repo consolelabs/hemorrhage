@@ -7,8 +7,8 @@ import { useStrike } from "../ui/strike"
 import { Tabs, TabsList, TabsTab } from "../ui/tabs"
 
 const runs = {
-  clean: { ours: 4.1, theirs: 224, times: 54 },
-  purge: { ours: 1.4, theirs: 13.1, times: 9 },
+  clean: { ours: 3.1, theirs: 235, times: 76 },
+  purge: { ours: 1.5, theirs: 14, times: 9.2 },
 }
 type Run = keyof typeof runs
 
@@ -135,16 +135,16 @@ export function Race() {
             </span>
           )}
         </div>
-        <p className="hush mt-7">another cleaning tool</p>
+        <p className="hush mt-7">mole</p>
         <div className="hatch relative mt-2 h-[72px] overflow-hidden">
           <div ref={other} className="hatch hatch-grey h-full" style={{ transform: "translateX(-100%)" }} />
           <span ref={otherTime} className="absolute inset-y-0 right-0 flex items-center bg-[#262626] px-5 text-[1.5rem] font-bold tabular-nums sm:text-[2rem]">
             0 s
           </span>
         </div>
-        <p className="hush mt-6 max-w-[74ch] text-pretty">this runs in real time. same mac, same disk, previews only. middle of three runs on an M4 Pro, 27 december 2026.</p>
+        <p className="hush mt-6 max-w-[74ch] text-pretty">this runs in real time. same mac, same disk, previews only. middle of three runs on an M4 Pro, 28 december 2026.</p>
         <p className="sr-only">
-          clean took hemorrhage 4.1 seconds and the other tool 3 minutes 44 seconds. purge took 1.4 seconds and 13.1 seconds.
+          clean took hemorrhage 3.1 seconds and mole 3 minutes 55 seconds. purge took 1.5 seconds and 14 seconds.
         </p>
       </div>
     </section>

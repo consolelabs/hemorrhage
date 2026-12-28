@@ -29,6 +29,8 @@ mkdir -p ~/.local/bin && curl -fsSL https://github.com/consolelabs/hemorrhage/re
 
 If `~/.local/bin` isn't on the `PATH`, call it as `~/.local/bin/hemorrhage`.
 
+To get a newer version, tell the user you're about to run `hemorrhage update`, then run it. It updates the copy the same way it was installed. Version 0.1.0 only prints the command to run instead. If it needs a password, let the user run it in their own terminal.
+
 ## Look
 
 Nothing in this table deletes anything.
@@ -61,6 +63,7 @@ Sizes are in bytes, except `size_kb` in `history` and sizes that already have a 
 `analyze`:
 
 - `scan_status`: `partial` or `unavailable` means some of it couldn't be read, so the real size can be bigger
+- Sizes can be up to 7 days old: folders that look unchanged are reused from the last count. In the app, `r` counts again
 - `insight`: already counted in another entry. Use `total_size` instead of adding entries up
 
 `clean --json` leaves out two things: apps that were skipped because they're open, and caches that fill up again within a day. `hemorrhage clean --dry-run </dev/null` names the apps, and `--all` adds the caches.

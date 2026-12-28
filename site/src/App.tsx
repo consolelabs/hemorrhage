@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { Demo } from "./parts/Demo"
 import { End } from "./parts/End"
 import { Hero } from "./parts/Hero"
+import { Numbers } from "./parts/Numbers"
 import { Race } from "./parts/Race"
 import { Safety } from "./parts/Safety"
 import { Source } from "./parts/Source"
@@ -51,6 +52,7 @@ export function App() {
         </div>
         <Demo />
         <Race />
+        <Numbers />
         <Safety />
         <Source />
       </main>

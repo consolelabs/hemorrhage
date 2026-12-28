@@ -141,8 +141,8 @@ Run `hem` for the menu, or go straight to a command. The full name, `hemorrhage`
 |---|---|
 | `hem history` | Shows what was removed |
 | `hem completion` | Completes commands with Tab |
-| `hem update` | Shows how to get the newest version, or rebuilds a copy you built from source |
-| `hem remove` | Removes hemorrhage itself |
+| `hem update` | Gets the newest version, the same way you installed it. A copy you built from source is rebuilt |
+| `hem remove` | Removes hemorrhage itself. Homebrew removes its own copy |
 | `hem --help` | Lists every option |
 
 </details>
@@ -194,24 +194,39 @@ With your password it only runs Apple's own tools, one step at a time, and only 
 |---|---|
 | `~/.config/hemorrhage/whitelist` | Paths that `clean` and `purge` never touch, one per line |
 | `~/.config/hemorrhage/purge_paths` | Folders that `purge` looks in. `hem purge --paths` opens it in your editor |
-| `~/Library/Application Support/hemorrhage` | A log of everything removed |
+| `~/Library/Application Support/hemorrhage` | A log of everything removed, and the folder sizes `analyze` saved |
 | `--still` or `HEMORRHAGE_STILL=1` | Turns the animation off |
 | `NO_COLOR` | Turns colour off |
+| `HEMORRHAGE_NO_UPDATE_CHECK=1` | Stops the menu from looking for a new version |
 
 Mole's own files in `~/.config/mole` count too: your `whitelist` adds to Mole's, and your `purge_paths` replaces Mole's.
 
 When output goes to a file or another program, hemorrhage prints a plain list.
 
+## Updates
+
+`hem update` does the whole update. With Homebrew, mise, Nix or MacPorts it runs that tool for you. Any other copy is downloaded from the GitHub release, checked against its checksum, started once, and only then put in place. If a step fails, the version you have stays.
+
+If hemorrhage is installed more than once, `hem update` updates the copy you run. It names the others and their versions.
+
+Version 0.1.0 can't do this yet. It only prints the command to run.
+
+When you open the menu, hemorrhage looks for a new version in the background, at most once a day. If there is one, the menu says so and <kbd>u</kbd> updates. It asks GitHub for the version number, or mise if that's how you installed it, and sends nothing about you or your Mac. No other command looks.
+
 ## Speed
 
-Listing only, on one M4 Pro Mac, 27 December 2026:
+Previews and lists only, on one M4 Pro Mac, 28 December 2026, against Mole 1.78.0. Both tools could reuse the results they had saved:
 
 | | Hemorrhage | Mole |
 |---|--:|--:|
-| `clean --dry-run` | **4.1 s** | 224 s |
-| `purge --dry-run` | **1.4 s** | 13.1 s |
+| `clean` | **3.1 s** | 240 s |
+| `uninstall` | **0.77 s** | 2.86 s |
+| `analyze`, 1.17 million files | **0.035 s** | 1.78 s |
+| `status` | 0.35 s | 0.35 s |
+| `purge` | **1.5 s** | 13.7 s |
+| `installer` | **0.009 s** | 1.6 s |
 
-Each number is the middle of three runs. The two tools took turns on the same Mac, with little else running. Every run is in `bench/speed.txt`.
+Each number is the middle of 2 to 40 runs. Without saved results, `analyze` takes 3.75 s and Mole 4.81 s. Every run, and how it was measured, is in `bench/mole-1.78.0.txt`.
 
 Both ran without a keyboard. In that mode, Mole 1.78.0 checks every project folder for `purge` but lists only the ones that have been quiet for a week.
 
@@ -241,13 +256,14 @@ Different on purpose:
 - **Skipped apps are named:** caches of an open app are left alone, and `clean` tells you which app to quit.
 - **Background services of deleted apps** are kept more often: if any installed app shares the first two parts of the name, the service stays.
 - **`clean` shows a list first:** what Mole would delete starts ticked, and you can untick it.
-- **`analyze` scans once** and keeps the result in memory, so moving between folders is instant. Files that share space count once.
+- **`analyze` counts shared files once**, also when a folder is reused from an earlier count.
 - **`uninstall` is stricter** with names shared by many apps, such as "Google" or "Notes".
 - **`clean` stops** if the terminal can't write to `~/Library/Caches` and `~/Library/Logs`.
 - **No time limit on the search:** Mole gives up on a folder after a few seconds, so on a big disk it can miss things that hemorrhage lists.
 - **Mole's default keep list** counts too, unless you have a Mole `whitelist`.
+- **`installer` skips files that are only in iCloud** and not on this Mac. Deleting them would free nothing here, and looking inside a ZIP would download it.
 
-Same as Mole, and good to know: `clean` empties the Trash, and removes a Flutter project's `build` folder whatever its age.
+Same as Mole, and good to know: `clean` empties the Trash, and removes a Flutter project's `build` folder whatever its age. `analyze` reuses the sizes of folders that look unchanged for up to 7 days, and <kbd>r</kbd> counts again. `installer` also looks in the Downloads folder of iCloud Drive and in Mail's downloads. A file deleted from iCloud Drive is gone from your other devices too.
 
 Left out:
 

@@ -11,6 +11,32 @@ stop() {
   exit 1
 }
 
+others() {
+  mine="$(realpath "$dir/hemorrhage")"
+  seen=":$mine:"
+  brewed=""
+  set -f
+  IFS=:
+  for d in $PATH "$HOME/.local/bin" /usr/local/bin /opt/homebrew/bin /usr/local/opt/hemorrhage/bin /opt/homebrew/opt/hemorrhage/bin; do
+    [ -x "$d/hemorrhage" ] || continue
+    real="$(realpath "$d/hemorrhage")"
+    case "$seen" in *":$real:"*) continue ;; esac
+    seen="$seen$real:"
+    LC_ALL=C grep -aq "hemorrhage: see what your Mac can lose" "$real" || continue
+    version="$("$real" --version 2>/dev/null || true)"
+    printf 'another copy is at %s%s.\n' "$d/hemorrhage" "${version:+, version ${version#hemorrhage }}"
+    case "$real" in */Cellar/hemorrhage/*) brewed=1 ;; esac
+  done
+  unset IFS
+  set +f
+  [ "$seen" != ":$mine:" ] || return 0
+  first="$(command -v hemorrhage || true)"
+  if [ -n "$first" ] && [ "$(realpath "$first")" != "$mine" ]; then
+    printf '%s comes first on your path, so that is the one that starts.\n' "$first"
+  fi
+  [ -z "$brewed" ] || printf 'to remove the Homebrew copy: brew uninstall hemorrhage\n'
+}
+
 main() {
   [ "$(uname -s)" = Darwin ] || stop "hemorrhage only runs on macOS."
   [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ] || stop "hemorrhage needs a Mac with Apple silicon."
@@ -38,6 +64,7 @@ main() {
     *":$dir:"*) printf 'start it with: hemorrhage%s\n' "$short" ;;
     *) printf 'that folder is not on your path yet. add this line to ~/.zshrc, then open a new terminal:\n  export PATH="%s:$PATH"\nstart it with: hemorrhage%s\n' "$dir" "$short" ;;
   esac
+  others
 }
 
 main

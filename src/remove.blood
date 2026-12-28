@@ -2,27 +2,36 @@ namespace hemorrhage.remove
 
 pub struct Part { path: str, how: str, note: str }
 
-fn is_ours(path: str) -> bool needs { std.sys.Fs } {
-    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
-    let raw = std.sys.Fs.read_regular_bounded(real, 67108864) catch { std.sys.IoError { .. } => return false }
-    std.text.from_utf8_lossy(raw.view_of()).contains("hemorrhage: see what your Mac can lose")
+fn keg_of(path: str) -> str needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return "" }
+    let part = real.split("/Cellar/hemorrhage/")
+    if part.len() == 2 && hemorrhage.config.exists("${part[0]}/bin/brew") { "${part[0]}/Cellar/hemorrhage" } else { "" }
 }
 
-pub fn parts(home: str) -> Vec<Part> needs { hemorrhage.procs.Kernel, std.sys.Env, std.sys.Fs } {
+fn unbrew(keg: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let brew = "${keg.split("/Cellar/")[0]}/bin/brew"
+    let _ = hemorrhage.tool.run(["/usr/bin/env", "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_ENV_HINTS=1", "HOMEBREW_NO_AUTOREMOVE=1", "NONINTERACTIVE=1", brew, "uninstall", "--force", "hemorrhage"], "/", 120)
+    !hemorrhage.config.exists(keg)
+}
+
+pub fn parts(home: str, real: bool) -> Vec<Part> needs { hemorrhage.procs.Kernel, std.sys.Env, std.sys.Fs } {
     let out: Vec<Part> = []
     let own = hemorrhage.update.own_path()
     let seen: Vec<str> = []
-    let places = (std.sys.Env.var("PATH") ?? "").split(":")
-    places.push("$home/.local/bin")
-    places.push("/usr/local/bin")
-    places.push("/opt/homebrew/bin")
+    let places = hemorrhage.update.places(home, real)
     places.push(hemorrhage.rules.split_last(own).0.clone())
     for name in ["hem", "hemorrhage"] {
         for d in places {
             let p = "$d/$name"
             if !d.starts_with("/") || seen.contains(p) || !hemorrhage.config.exists(p) { continue }
             seen.push(p.clone())
-            if !is_ours(p) { continue }
+            if !hemorrhage.update.is_ours(p) { continue }
+            let keg = keg_of(p)
+            if !keg.is_empty() {
+                if !seen.contains(keg) { out.push(Part { path: keg.clone(), how: "brew", note: "Homebrew's copy" }) }
+                seen.push(keg)
+                continue
+            }
             if !hemorrhage.update.source_of(p).is_empty() {
                 out.push(Part { path: p, how: "keep", note: "in its source folder" })
             } else {
@@ -41,6 +50,8 @@ pub fn parts(home: str) -> Vec<Part> needs { hemorrhage.procs.Kernel, std.sys.En
     if hemorrhage.kit.text(fish_short) == hemorrhage.completion.FISH_SHORT { out.push(Part { path: fish_short, how: "delete", note: "fish completion" }) }
     let config = hemorrhage.config.folder(home)
     if hemorrhage.config.exists(config) { out.push(Part { path: config, how: "trash", note: "your settings" }) }
+    let counts = hemorrhage.counts.folder(home)
+    if hemorrhage.config.exists(counts) { out.push(Part { path: counts, how: "trash", note: "saved counts" }) }
     let logs = hemorrhage.journal.folder(home)
     if hemorrhage.config.exists(logs) { out.push(Part { path: logs, how: "keep", note: "history" }) }
     out
@@ -49,7 +60,8 @@ pub fn parts(home: str) -> Vec<Part> needs { hemorrhage.procs.Kernel, std.sys.En
 fn act(c: hemorrhage.kit.Ctx, p: Part) -> bool needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Fs, std.sys.Process } {
     if p.how == "edit" { return hemorrhage.kit.replace_text(p.path, hemorrhage.completion.without(hemorrhage.kit.text(p.path))) }
     if p.how == "trash" { return hemorrhage.trash.send(c.home, c.real, p.path) }
-    if (p.note == "program" || p.note == "short name") && !is_ours(p.path) { return false }
+    if p.how == "brew" { return unbrew(p.path) }
+    if (p.note == "program" || p.note == "short name") && !hemorrhage.update.is_ours(p.path) { return false }
     hemorrhage.kit.delete_file(p.path)
 }
 
@@ -59,7 +71,7 @@ fn words(p: Part) -> str {
 
 pub fn perform(c: hemorrhage.kit.Ctx, dry: bool, mut t: hemorrhage.term.Term) -> hemorrhage.kit.Ending needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let l = c.look
-    let all = parts(c.home)
+    let all = parts(c.home, c.real)
     let going: u64 = 0
     let lines: Vec<str> = []
     for p in all {
@@ -86,7 +98,7 @@ pub fn perform(c: hemorrhage.kit.Ctx, dry: bool, mut t: hemorrhage.term.Term) ->
             if p.how != "trash" { log.row("REMOVED", p.path, p.note) }
         } else {
             whole = false
-            hemorrhage.kit.bad(l, "$line, macOS refused.")
+            hemorrhage.kit.bad(l, if p.how == "brew" { "$line, still there. try brew uninstall --force hemorrhage" } else { "$line, macOS refused." })
         }
     }
     if !dry { log.save(going, 0) }

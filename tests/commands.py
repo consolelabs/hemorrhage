@@ -52,12 +52,18 @@ def installers():
     zipped(f"{d}/app.zip", "readme", "Cool.app/Contents/Info.plist")
     zipped(f"{d}/late.zip", *[f"f{i}" for i in range(50)], "Cool.app/x")
     put(f"{home}/Library/Caches/Homebrew/downloads/{'a' * 64}--wget--1.0.dmg", 1000)
-    put(f"{home}/Library/Mobile Documents/com~apple~CloudDocs/Downloads/x.dmg", 1000)
+    cloud = f"{home}/Library/Mobile Documents/com~apple~CloudDocs"
+    mail = f"{home}/Library/Containers/com.apple.mail/Data/Library/Mail Downloads"
+    for n in ("Downloads/cloud.dmg", "Downloads/sub/cloud.pkg", "Downloads/Surge-5.dmg", "Downloads/notes.txt", "Downloads/a/b/deep.dmg", "Documents/mine.dmg", "other.dmg"):
+        put(f"{cloud}/{n}", 1000)
+    for n in ("AAAA/mail.dmg", "direct.pkg", "AAAA/letter.pdf", "AAAA/b/deep.dmg", "../other.dmg"):
+        put(os.path.normpath(f"{mail}/{n}"), 1000)
+    others = {f"~/Library/Mobile Documents/com~apple~CloudDocs/Downloads/{n}" for n in ("cloud.dmg", "sub/cloud.pkg")} | {f"~/Library/Containers/com.apple.mail/Data/Library/Mail Downloads/{n}" for n in ("AAAA/mail.dmg", "direct.pkg")}
     before = snapshot(root)
     r = call(home, "installer")
     seen = {l.split("  ")[-1].strip() for l in r.stdout.split("\n")[:-2]}
     seen = {s for s in seen if not s.startswith("/Users/Shared")}
-    check("installer finds exactly the installers", seen == {f"~/Downloads/{w}" for w in want} | {f"~/Library/Caches/Homebrew/downloads/{'a' * 64}--wget--1.0.dmg"}, sorted(seen))
+    check("installer finds exactly the installers", seen == {f"~/Downloads/{w}" for w in want} | others | {f"~/Library/Caches/Homebrew/downloads/{'a' * 64}--wget--1.0.dmg"}, sorted(seen))
     check("installer without a terminal deletes nothing", r.returncode == 0 and snapshot(root) == before)
     s = Screen(home, "installer")
     s.until("path ")
@@ -95,6 +101,18 @@ def installers():
     check("installer removes only the ticked file, not the changed one", code == 1 and gone == {"home/Downloads/tool.pkg"} and "changed since the scan" in s.all, (code, gone, s.last()[-400:]))
     h = json.loads(call(home, "history", "--json").stdout)
     check("history has the installer files", [x["path"] for x in h["deletions"] if x["status"] == "ok"] == [f"{d}/tool.pkg"] and h["sessions"][0]["actions"]["removed"] == 1, h)
+    before = snapshot(root)
+    s = Screen(home, "installer")
+    s.until("path ")
+    s.send("/cloud.dmg\r")
+    s.send(" ")
+    s.send("/mail.dmg\r")
+    s.send(" \r")
+    s.until("esc cancel")
+    s.send("\r")
+    code = s.finish()
+    gone = {os.path.relpath(p, "home") for p in set(before) - set(snapshot(root)) if not p.startswith(f"home/{LOGS}")}
+    check("installer removes ticked files from iCloud and Mail, nothing else there", code == 0 and gone == {os.path.relpath(f"{cloud}/Downloads/cloud.dmg", home), os.path.relpath(f"{mail}/AAAA/mail.dmg", home)}, (code, gone, s.last()[-400:]))
     shutil.rmtree(root)
 
 
@@ -190,26 +208,108 @@ def completions():
     code = s.finish()
     globals()["BIN"] = here
     check("remove takes the program, the lines and the settings", code == 0 and not os.path.exists(tool) and not os.path.lexists(f"{home}/bin/hem") and open(f"{home}/.zshrc").read() == "export A=1\nalias x=y\n" and not os.path.exists(f"{home}/.config/hemorrhage"), (code, s.last()[-500:]))
+    check("a throwaway home never reaches the real Homebrew", "/opt/" not in s.all and "/usr/local" not in s.all, s.all[-600:])
     check("settings go to the Trash, logs and other files stay", os.path.exists(f"{home}/.Trash/hemorrhage/whitelist") and os.path.exists(f"{home}/{LOGS}/operations.log") and os.path.exists(f"{home}/bin/other") and os.path.exists(here))
     shutil.rmtree(root)
 
 
+FAKE_CURL = """#!/bin/sh
+cd "HOME" || exit 1
+for last; do :; done
+out=
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+echo "$last" >> asked
+[ -n "$out" ] && [ "$out" != /dev/null ] && dirname "$out" >> folders
+[ -e offline ] && exit 6
+case "$last" in
+  */releases/latest) printf 'https://github.com/consolelabs/hemorrhage/releases/tag/v%s' "$(cat newest)" ;;
+  *hemorrhage.rb) printf 'url "https://github.com/consolelabs/hemorrhage/releases/download/v%s/x.tar.gz"\\n' "$(cat newest)" ;;
+  *) cp "release/${last##*/}" "$out" ;;
+esac
+"""
+
+
+def program(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+    os.chmod(path, 0o755)
+
+
+def offer(home, says="9.9.9", version="9.9.9"):
+    shutil.rmtree(f"{home}/release", ignore_errors=True)
+    program(f"{home}/release/hemorrhage", f"#!/bin/sh\necho hemorrhage {says}\n")
+    name = "hemorrhage-macos-arm64.tar.gz"
+    subprocess.run(["tar", "czf", name, "hemorrhage"], cwd=f"{home}/release", check=True)
+    with open(f"{home}/release/{name}.sha256", "w") as f:
+        subprocess.run(["shasum", "-a", "256", name], cwd=f"{home}/release", check=True, stdout=f)
+    program(f"{home}/bin/curl", FAKE_CURL.replace("HOME", home))
+    open(f"{home}/newest", "w").write(version)
+
+
 def updates():
     root, home = home_of()
-    shutil.copy(BIN, f"{home}/bin/hemorrhage")
 
-    def told(path):
-        r = subprocess.run([path, "update"], text=True, capture_output=True, stdin=subprocess.DEVNULL, env={"HOME": home, "PATH": "/usr/bin:/bin"})
-        return r.stdout if r.returncode == 1 else ""
-    real = os.path.realpath(home)
-    check("update of a downloaded copy names its folder", f'| tar xz -C "{real}/bin"' in told(f"{home}/bin/hemorrhage"))
-    for folder, line in [(".local/bin", "https://hemorrhage.console.so/install.sh | sh"), ("brew/Cellar/hemorrhage/0.1.0/bin", "brew upgrade hemorrhage"), ("mise/installs/github-consolelabs-hemorrhage/0.1.0", "mise upgrade github:consolelabs/hemorrhage")]:
-        os.makedirs(f"{home}/{folder}", exist_ok=True)
-        shutil.copy(BIN, f"{home}/{folder}/hemorrhage")
-        link = f"{home}/bin/linked"
-        os.symlink(f"{home}/{folder}/hemorrhage", link)
-        check(f"update names the command for {folder}", line in told(f"{home}/{folder}/hemorrhage") and line in told(link))
-        os.remove(link)
+    def go(path):
+        return subprocess.run([path, "update"], text=True, capture_output=True, stdin=subprocess.DEVNULL, env={"HOME": home, "PATH": "/usr/bin:/bin"})
+
+    def version(path):
+        return subprocess.run([path, "--version"], text=True, capture_output=True).stdout.strip()
+    mine = version(BIN)
+    tool = f"{home}/my tools/hemorrhage"
+    os.makedirs(os.path.dirname(tool))
+    shutil.copy(BIN, tool)
+    os.symlink("hemorrhage", f"{home}/my tools/hem")
+    offer(home)
+    open(f"{home}/offline", "w").close()
+    r = go(tool)
+    check("update says so when it can't look", r.returncode == 1 and "are you online?" in r.stdout and f'| tar xz -C "{home}/my tools"' in r.stdout and version(tool) == mine, r.stdout)
+    os.remove(f"{home}/offline")
+    for n in (mine.split()[-1], "0.0.9", "0.1.0", "later", "9.9", "9.9.9-beta"):
+        open(f"{home}/newest", "w").write(n)
+        r = go(tool)
+        check(f"update stays put when the newest is {n}", version(tool) == mine and r.returncode == (0 if n[0] == "0" else 1), r.stdout)
+    offer(home)
+    with open(f"{home}/release/hemorrhage-macos-arm64.tar.gz", "ab") as f:
+        f.write(b"x")
+    r = go(tool)
+    check("a download that doesn't match its checksum is dropped", r.returncode == 1 and "checksum" in r.stdout and version(tool) == mine, r.stdout)
+    offer(home, says="9.9.8")
+    r = go(tool)
+    check("a download of another version is dropped", r.returncode == 1 and "doesn't start" in r.stdout and version(tool) == mine, r.stdout)
+    offer(home)
+    r = go(f"{home}/my tools/hem")
+    check("update replaces a downloaded copy", r.returncode == 0 and "hemorrhage 9.9.9 is ready" in r.stdout and version(tool) == "hemorrhage 9.9.9" and os.access(tool, os.X_OK), r.stdout)
+    check("and keeps the short name", os.readlink(f"{home}/my tools/hem") == "hemorrhage" and sorted(os.listdir(f"{home}/my tools")) == ["hem", "hemorrhage"])
+    used = set(open(f"{home}/folders").read().split("\n")) - {""}
+    check("downloads never stay behind, not even failed ones", len(used) == 3 and not any(os.path.lexists(p) for p in used), used)
+    check("and writes it down", f"updated to 9.9.9" in open(f"{home}/{LOGS}/operations.log").read())
+    os.remove(tool)
+    shutil.copy(BIN, tool)
+    os.chmod(f"{home}/my tools", 0o555)
+    program(f"{home}/bin/sudo", f'#!/bin/sh\nchmod 755 "{home}/my tools"\n"$@"\n')
+    r = go(tool)
+    check("a folder that needs a password goes through sudo", r.returncode == 0 and "needs your password" in r.stdout and version(tool) == "hemorrhage 9.9.9", r.stdout)
+    brew = f"{home}/brew/Cellar/hemorrhage/0.1.0/bin/hemorrhage"
+    os.makedirs(os.path.dirname(brew))
+    shutil.copy(BIN, brew)
+    program(f"{home}/brew/bin/brew", f'#!/bin/sh\necho "$@" >> "{home}/brewed"\n')
+    os.symlink(brew, f"{home}/brew/bin/hemorrhage")
+    r = go(f"{home}/brew/bin/hemorrhage")
+    check("Homebrew updates its own copy", open(f"{home}/brewed").read() == "update\nupgrade hemorrhage\n", r.stdout)
+    check("and one that changed nothing isn't called done", r.returncode == 1 and "isn't version 9.9.9" in r.stdout and "brew upgrade hemorrhage" in r.stdout, r.stdout)
+    program(f"{home}/brew/bin/brew", f'#!/bin/sh\n[ "$1" = update ] && exit 1\nrm "{home}/brew/bin/hemorrhage"\ncp "{home}/release/hemorrhage" "{home}/brew/bin/hemorrhage"\n')
+    r = go(f"{home}/brew/bin/hemorrhage")
+    check("Homebrew's new version is checked", r.returncode == 0 and "hemorrhage 9.9.9 is ready" in r.stdout, r.stdout)
+    folder = f"{home}/mise/installs/github-consolelabs-hemorrhage"
+    os.makedirs(f"{folder}/0.1.0")
+    shutil.copy(BIN, f"{folder}/0.1.0/hemorrhage")
+    program(f"{home}/.local/bin/mise", f'#!/bin/sh\n[ "$1" = latest ] && exit 0\nexit 1\n')
+    r = go(f"{folder}/0.1.0/hemorrhage")
+    check("mise may hold a new version back", r.returncode == 0 and "a day after" in r.stdout, r.stdout)
+    program(f"{home}/.local/bin/mise", f'#!/bin/sh\n[ "$1" = latest ] && echo 9.9.9 && exit 0\nmkdir "{folder}/9.9.9"\ncp "{home}/release/hemorrhage" "{folder}/9.9.9/"\n')
+    r = go(f"{folder}/0.1.0/hemorrhage")
+    check("mise updates its own copy", r.returncode == 0 and "hemorrhage 9.9.9 is ready" in r.stdout, r.stdout)
     src = f"{home}/src-tree"
     os.makedirs(f"{src}/src")
     open(f"{src}/package.blood", "w").write('Package {\n    name: "hemorrhage"\n}\n')
@@ -425,6 +525,127 @@ def analyzes():
     s.send("q")
     s.finish()
     check("standard folders are protected", os.path.exists(f"{home}/Movies/in/c.mov"))
+    shutil.rmtree(root)
+
+
+def saved_counts():
+    root, home = home_of()
+    work = f"{home}/Work"
+    saved = f"{home}/{LOGS}/counts"
+
+    def look(path=work):
+        d = json.loads(call(home, "analyze", path, "--json").stdout)
+        return {e["name"]: e["size"] for e in d["entries"]} | {"": d["total_size"], "files": d["total_files"]}
+
+    def grow(path, size):
+        with open(path, "ab") as f:
+            f.write(os.urandom(size))
+
+    put(f"{work}/a/deep/x.bin", 8_192_000)
+    put(f"{work}/b/y.bin", 4_096_000)
+    put(f"{work}/tiny/in/z.bin", 4096)
+    put(f"{work}/top.bin", 4096)
+    one = look()
+    files = os.listdir(saved)
+    check("a count is saved", len(files) == 1 and files[0].startswith("folder-"), files)
+    check("a second look gives the same numbers", look() == one)
+    grow(f"{work}/a/deep/x.bin", 4_096_000)
+    grow(f"{work}/top.bin", 4096)
+    two = look()
+    check("an unchanged folder is reused, the open one is read again", two["a"] == one["a"] and two["top.bin"] == 8192 and two[""] == one[""] + 4096, (one, two))
+    put(f"{work}/a/new.bin", 4096)
+    put(f"{work}/fresh/f.bin", 4096)
+    three = look()
+    check("new files and folders are counted", three["a"] == one["a"] + 4096 and three["fresh"] == 4096 and three["files"] == one["files"] + 2, three)
+    s = Screen(home, "analyze", work)
+    s.until("path ")
+    s.send("r")
+    time.sleep(0.8)
+    s.send("q")
+    s.finish()
+    four = look()
+    check("r counts everything again", four["a"] == one["a"] + 4096 + 4_096_000, four)
+    s = Screen(home, "analyze", work)
+    s.until("path ")
+    s.send("/tiny\r")
+    time.sleep(0.3)
+    s.send("\r")
+    check("a small folder still opens", s.until("in/"), s.last())
+    s.send("q")
+    s.finish()
+    s = Screen(home, "analyze", f"{work}/a")
+    s.until("path ")
+    s.send("/deep\r")
+    time.sleep(0.3)
+    s.send("\x7f")
+    s.until("esc cancel")
+    s.send("\r")
+    s.until("to the Trash")
+    s.send("q")
+    s.finish()
+    five = look()
+    check("what went to the Trash is gone from the count", five["a"] == 4096 and not os.path.exists(f"{work}/a/deep"), five)
+    grow(f"{work}/b/y.bin", 4_096_000)
+    check("the old size is reused", look()["b"] == 4_096_000)
+    for name in os.listdir(saved):
+        with open(f"{saved}/{name}", "r+b") as f:
+            raw = bytearray(f.read())
+            for k in range(int.from_bytes(raw[8:12], "little")):
+                at = 32 + k * 64 + 48
+                raw[at:at + 4] = (int(time.time()) - 8 * 86400).to_bytes(4, "little")
+            f.seek(0)
+            f.write(raw)
+    check("a count older than a week isn't used", look()["b"] == 8_192_000)
+    for junk in (b"", b"junk", os.urandom(5000)):
+        for name in os.listdir(saved):
+            with open(f"{saved}/{name}", "wb") as f:
+                f.write(junk)
+        check("a damaged file is ignored", look() == look() and look()["b"] == 8_192_000)
+    small = f"{home}/Small"
+    put(f"{small}/a/b.txt", 10)
+    before = sorted(os.listdir(saved))
+    look(small)
+    check("small folders aren't saved", sorted(os.listdir(saved)) == before)
+    shutil.rmtree(root)
+
+
+def saved_overview():
+    root, home = home_of()
+
+    def look():
+        r = call(home, "analyze", "--json")
+        return {e["name"]: e["size"] for e in json.loads(r.stdout)["entries"]}
+
+    put(f"{home}/Library/Caches/com.example.big/x.bin", 20_480_000)
+    put(f"{home}/Work/y.bin", 20_480_000)
+    os.utime(f"{home}/Library/Caches/com.example.big/x.bin", (1, 1))
+    one = look()
+    put(f"{home}/Work/z.bin", 8_192_000)
+    two = look()
+    check("the overview opens with saved sizes", two["home"] == one["home"], (one, two))
+    s = Screen(home, "analyze")
+    s.until("path ")
+    for _ in range(9):
+        if re.search(r"➤[^\n]*\bhome\b", s.last()):
+            break
+        s.send("\x1b[B")
+        time.sleep(0.2)
+    s.send("\r")
+    check("opening a changed folder reads it again", s.until("Work/") and "28.7MB" in s.last(), s.last())
+    s.send("q")
+    s.finish()
+    r = call(home, "clean", "--dry-run")
+    check("a preview keeps the saved sizes", r.returncode == 0 and look()["home"] == one["home"])
+    s = Screen(home, "clean")
+    s.until("enter")
+    s.send("\r")
+    s.until("esc cancel", 5)
+    s.send("\r")
+    s.finish()
+    three = look()
+    check("cleaning makes the next overview count again", not os.path.exists(f"{home}/Library/Caches/com.example.big/x.bin") and three["home"] == one["home"] + 8_192_000 and three["user library"] < one["user library"], (one, three, s.last()))
+    r = call(home, "remove", "--dry-run")
+    check("remove takes the saved counts too", "saved counts" in r.stdout, r.stdout)
     shutil.rmtree(root)
 
 
@@ -944,7 +1165,149 @@ def stopping():
     shutil.rmtree(root)
 
 
-GROUPS = [repeats, macos_files, menus, installers, histories, completions, updates, uninstalls, analyzes, statuses, late_starts, second_thoughts, purged_folders, stopping, one_password, from_the_menu]
+def several_copies():
+    root, home = home_of()
+    mine = call(home, "--version").stdout.split()[-1]
+    curl, link, keg = f"{home}/.local/bin/hemorrhage", f"{home}/brew/bin/hemorrhage", f"{home}/brew/Cellar/hemorrhage"
+    env = {"HOME": home, "PATH": f"{home}/brew/bin:{home}/other:{home}/brew/bin:/usr/bin:/bin"}
+
+    def put(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        shutil.copy(BIN, path)
+
+    def go(path, *args):
+        return subprocess.run([path, *args], text=True, capture_output=True, stdin=subprocess.DEVNULL, env=env)
+
+    def version(path):
+        return subprocess.run([path, "--version"], text=True, capture_output=True).stdout.split()[-1]
+    put(curl)
+    offer(home, says=mine, version=mine)
+    r = go(curl, "update")
+    check("a single copy names no others", r.returncode == 0 and "another copy" not in r.stdout, r.stdout)
+    put(f"{keg}/{mine}/bin/hemorrhage")
+    program(f"{home}/brew/bin/brew", f'#!/bin/sh\necho "$HOMEBREW_NO_AUTOREMOVE $@" >> "{home}/brewed"\n')
+    os.symlink(f"../Cellar/hemorrhage/{mine}/bin/hemorrhage", link)
+    program(f"{home}/other/hemorrhage", f'#!/bin/sh\ntouch "{home}/ran"\necho hemorrhage 5.5.5\n')
+    r = go(curl, "update")
+    check("update names another copy once", r.returncode == 0 and r.stdout.count("another copy") == 1 and f"another copy is at ~/brew/bin/hemorrhage, version {mine}." in r.stdout and "only updates the copy you run" in r.stdout, r.stdout)
+    check("but not a different program of that name", not os.path.exists(f"{home}/ran") and "5.5.5" not in r.stdout, r.stdout)
+    r = go(link, "update")
+    check("and the other copy names this one", r.stdout.count("another copy") == 1 and f"~/.local/bin/hemorrhage, version {mine}." in r.stdout, r.stdout)
+    offer(home)
+    r = go(curl, "update")
+    check("a finished update names it too, and leaves it", r.returncode == 0 and "9.9.9 is ready" in r.stdout and "another copy is at ~/brew/bin/hemorrhage" in r.stdout and version(curl) == "9.9.9" and version(link) == mine, r.stdout)
+
+    text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../packaging/templates/install.sh")).read()
+    for a, b in (("repo", "https://github.com/consolelabs/hemorrhage"), ("tarball", "hemorrhage-macos-arm64.tar.gz"), ("macos", "15")):
+        text = text.replace("{{" + a + "}}", b)
+    os.makedirs(f"{home}/fake")
+    shutil.copy(f"{home}/bin/curl", f"{home}/fake/curl")
+
+    def install(path):
+        return subprocess.run(["/bin/sh"], input=text, text=True, capture_output=True, env={"HOME": home, "PATH": f"{path}:/usr/sbin:/usr/bin:/bin:/sbin"})
+    r = install(f"{home}/fake:{home}/brew/bin:{home}/.local/bin")
+    check("the install script names another copy", r.returncode == 0 and f"another copy is at {link}, version {mine}." in r.stdout and "brew uninstall hemorrhage" in r.stdout and version(curl) == "9.9.9", r.stdout + r.stderr)
+    check("and says when that one starts instead", f"{link} comes first on your path" in r.stdout, r.stdout)
+    r = install(f"{home}/fake:{home}/.local/bin:{home}/brew/bin")
+    check("but not when the new one starts", r.returncode == 0 and "comes first" not in r.stdout and f"another copy is at {link}" in r.stdout, r.stdout + r.stderr)
+
+    put(curl)
+    r = go(curl, "remove", "--dry-run")
+    check("remove lists Homebrew's copy once, and no link", r.stdout.count("brew/") == 1 and "~/brew/Cellar/hemorrhage  Homebrew's copy" in r.stdout and "~/.local/bin/hemorrhage" in r.stdout, r.stdout)
+    check("a throwaway home never reaches the real Homebrew", "/opt/" not in r.stdout and "/usr/local" not in r.stdout, r.stdout)
+    here = BIN
+
+    def remove():
+        put(curl)
+        globals()["BIN"] = curl
+        s = With(home, "remove", env=env)
+        s.until("esc cancel")
+        s.send("\r")
+        code = s.finish()
+        globals()["BIN"] = here
+        return code, s.all
+    code, said = remove()
+    check("a copy Homebrew won't remove is reported", code == 1 and "still there. try brew uninstall --force hemorrhage" in said and os.path.exists(link), (code, said[-600:]))
+    program(f"{home}/brew/bin/brew", f'#!/bin/sh\necho "$HOMEBREW_NO_AUTOREMOVE $@" >> "{home}/brewed"\nrm -r "{keg}" "{link}"\n')
+    code, said = remove()
+    check("remove lets Homebrew remove its copy", code == 0 and not os.path.lexists(link) and not os.path.exists(keg) and not os.path.exists(curl) and open(f"{home}/brewed").read() == "1 uninstall --force hemorrhage\n" * 2, (code, said[-600:]))
+    shutil.rmtree(root)
+
+
+def notices():
+    root, home = home_of()
+    tool = f"{home}/my tools/hemorrhage"
+    os.makedirs(os.path.dirname(tool))
+    shutil.copy(BIN, tool)
+    offer(home)
+    here = BIN
+    globals()["BIN"] = tool
+    kept = f"{home}/{LOGS}/newest"
+
+    def asked():
+        return len(open(f"{home}/asked").read().split()) if os.path.exists(f"{home}/asked") else 0
+
+    def opened(env=None, **more):
+        s = With(home, env=env, **more)
+        s.until("6. installer")
+        return s
+
+    def close(s):
+        s.send("q")
+        s.finish()
+    for args in (["clean", "--json"], ["status", "--json"], ["installer"], ["--version"]):
+        call(home, *args)
+    check("only the menu looks for a new version", asked() == 0)
+    close(opened(env={"HEMORRHAGE_NO_UPDATE_CHECK": "1"}))
+    check("and it can be turned off", asked() == 0 and not os.path.exists(f"{kept}.asked"))
+    open(f"{home}/offline", "w").close()
+    for _ in range(2):
+        s = opened()
+        check("without a connection the menu says nothing", "is out" not in s.last(), s.last())
+        close(s)
+    end = time.time() + 5
+    while (asked() == 0 or os.path.exists(f"{kept}.new")) and time.time() < end:
+        time.sleep(0.05)
+    time.sleep(0.3)
+    check("and it waits an hour before it looks again", asked() == 1 and not os.path.exists(kept) and not os.path.exists(f"{kept}.new"), asked())
+    os.remove(f"{home}/offline")
+    os.utime(f"{kept}.asked", (time.time() - 3700,) * 2)
+    close(opened())
+    end = time.time() + 5
+    while not os.path.exists(kept) and time.time() < end:
+        time.sleep(0.05)
+    check("then it looks once more", asked() == 2 and "9.9.9" in open(kept).read(), asked())
+    s = opened()
+    check("the menu says a new version is out", s.until("9.9.9 is out. u update", 5), s.last())
+    close(s)
+    check("and doesn't look again that day", asked() == 2, asked())
+    s = opened(env={"HEMORRHAGE_NO_UPDATE_CHECK": "1"})
+    check("turned off, it doesn't say so either", "is out" not in s.last(), s.last())
+    close(s)
+    for bad in ("0.0.1", "https://github.com/consolelabs/hemorrhage/releases/tag/v9.9.9\x1b[31mred", "<html>", ""):
+        open(kept, "w").write(bad)
+        s = opened()
+        check(f"an answer it can't use is ignored: {bad[-12:]!r}", "is out" not in s.last(), s.last())
+        s.send("u")
+        check("and u does nothing", s.until("6. installer", 2), s.last())
+        close(s)
+    open(kept, "w").write("https://github.com/consolelabs/hemorrhage/releases/tag/v9.9.9")
+    for rows, cols in ((24, 80), (18, 60), (13, 60), (8, 40), (5, 30)):
+        s = opened(rows=rows, cols=cols) if rows > 8 else With(home, rows=rows, cols=cols)
+        s.read(0.5)
+        check(f"the notice never pushes the menu out at {rows}x{cols}", "1. clean" in s.last(), s.last())
+        close(s)
+    s = opened()
+    s.until("9.9.9 is out", 5)
+    s.send("u")
+    code = s.finish()
+    now = subprocess.run([tool, "--version"], text=True, capture_output=True).stdout.strip()
+    globals()["BIN"] = here
+    check("u updates and closes the old version", code == 0 and now == "hemorrhage 9.9.9", (code, now, s.all[-600:]))
+    shutil.rmtree(root)
+
+
+GROUPS = [repeats, macos_files, menus, installers, histories, completions, updates, several_copies, notices, uninstalls, analyzes, saved_counts, saved_overview, statuses, late_starts, second_thoughts, purged_folders, stopping, one_password, from_the_menu]
 if len(sys.argv) > 2 and os.environ.get("GROUP"):
     GROUPS[int(os.environ["GROUP"])]()
     sys.exit(1 if failed else 0)
