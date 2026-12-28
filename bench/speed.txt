@@ -1,3 +1,5 @@
+The clean runs here include 6,639 folders left by test browsers, which slow the other tool down a lot. See mole-1.78.0.txt.
+
 clean --dry-run, 27 Dec 2026 14:46, Apple M4 Pro, macOS 26.6.2, stdin closed
 round 1  hemorrhage                 4.19 s  cpu     5.05 s  exit 0  load before { 2.90 8.13 8.64 }
 round 1  other cleaning tool      224.56 s  cpu   328.67 s  exit 0  load before { 2.99 8.06 8.61 }

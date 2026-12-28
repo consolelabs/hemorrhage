@@ -7,7 +7,7 @@ type Part = "without" | "with"
 type Pair = [ours: number, theirs: number]
 
 const rows: { name: string; without: Pair; with: Pair; close?: boolean }[] = [
-  { name: "clean", without: [3.11, 235.2], with: [3.11, 240.1] },
+  { name: "clean", without: [2.52, 22.52], with: [2.52, 20.17] },
   { name: "uninstall", without: [0.751, 4.377], with: [0.771, 2.862] },
   { name: "analyze", without: [3.746, 4.812], with: [0.035, 1.777] },
   { name: "status", without: [0.354, 0.353], with: [0.354, 0.353], close: true },

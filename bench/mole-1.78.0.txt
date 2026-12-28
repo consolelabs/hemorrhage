@@ -8,16 +8,27 @@ macOS keeps recently read files in memory. That was warm for both tools in every
 Memory is the largest single process of a run. CPU is the middle of the runs.
 uninstall, analyze and status: the tools took turns, 09:41 to 09:45.
 Hemorrhage was a build of 0.1.1 from 09:40. After it, only hem update, hem remove and the install script changed.
-clean and purge: hemorrhage ran at 09:43, Mole between 08:05 and 08:33 the same morning.
+purge: hemorrhage ran at 09:43, Mole between 08:05 and 08:33 the same morning. clean has its own notes below.
 installer: the tools took turns that morning, on an earlier build of 0.1.1 with the same installer code.
 
 clean --dry-run
-  without cache  mole        middle   235.20 s   cpu  367.7 s   memory   79 MB   runs 234.14  235.20  251.90
-  with cache     mole        middle   243.06 s   cpu  376.3 s   memory   78 MB   runs 243.06  237.09  322.25
-  either         hemorrhage  middle     3.11 s   cpu    4.7 s   memory   79 MB   runs 4.10  3.11  3.08
+  without cache  mole        middle    22.52 s                                       runs 23.44  22.44  22.52
+  with cache     mole        middle    20.17 s   cpu   15.4 s                       runs 21.72  20.17  20.08
+  either         hemorrhage  middle     2.52 s   cpu    3.4 s                       runs 3.17  2.52  2.50
   Hemorrhage saves nothing for clean, so both parts use the same runs.
-  Mole's third run with cache (322 s) isn't used: its saved app list had expired and the disk was busy.
-  The website shows the average of the other two, 240.1 s.
+  With cache, the tools took turns, 12:09 to 12:11. Mole ran alone without cache, 12:27.
+
+  Both tools skipped one step here: the temporary folders that test browsers (Playwright, Puppeteer) leave behind.
+  This Mac had 6,639 of them, and Mole starts at least one program for each. Only Macs that run browser tests have such folders.
+  Each tool was a copy with only that step taken out. Everything else is the official build of Mole and the released 0.1.1.
+  With those folders, the unchanged tools took:
+    mole         middle   237.09 s   runs 234.14  235.20  251.90 without cache, 243.06  237.09  322.25  236.56 with cache
+    hemorrhage   middle     3.19 s   runs 4.10  3.11  3.08  3.28  3.27  3.06
+  In one timed run of 229 s, Mole spent 198 s on that step.
+  The website and the README first showed those times, 240 s against 3.1 s. That was corrected the same day.
+
+  Mole also has 11 clean rules and 3 reports that Hemorrhage doesn't have. In that timed run the rules took 0.3 s and the reports 4.4 s.
+  Two runs with all 14 switched off took 227.74 and 228.29 s, those folders included.
 
 uninstall --list
   without cache  hemorrhage  middle     0.75 s   cpu    4.8 s   memory   61 MB   runs 0.795  0.757  0.751  0.751  0.751

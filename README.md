@@ -219,7 +219,7 @@ Previews and lists only, on one M4 Pro Mac, 28 December 2026, against Mole 1.78.
 
 | | Hemorrhage | Mole |
 |---|--:|--:|
-| `clean` | **3.1 s** | 240 s |
+| `clean` | **2.5 s** | 20.2 s |
 | `uninstall` | **0.77 s** | 2.86 s |
 | `analyze`, 1.17 million files | **0.035 s** | 1.78 s |
 | `status` | 0.35 s | 0.35 s |
@@ -227,6 +227,8 @@ Previews and lists only, on one M4 Pro Mac, 28 December 2026, against Mole 1.78.
 | `installer` | **0.009 s** | 1.6 s |
 
 Each number is the middle of 2 to 40 runs. Without saved results, `analyze` takes 3.75 s and Mole 4.81 s. Every run, and how it was measured, is in `bench/mole-1.78.0.txt`.
+
+`clean` was timed without the 6,639 folders that test browsers had left on this Mac. Mole starts a program for each one, so with them it takes 237 s and Hemorrhage 3.2 s. Only Macs that run browser tests have such folders.
 
 Both ran without a keyboard. In that mode, Mole 1.78.0 checks every project folder for `purge` but lists only the ones that have been quiet for a week.
 
