@@ -141,7 +141,7 @@ Run `hem` for the menu, or go straight to a command. The full name, `hemorrhage`
 |---|---|
 | `hem history` | Shows what was removed |
 | `hem completion` | Completes commands with Tab |
-| `hem update` | Shows how to get the newest version, or rebuilds a copy you built from source |
+| `hem update` | Gets the newest version, the same way you installed it. A copy you built from source is rebuilt |
 | `hem remove` | Removes hemorrhage itself |
 | `hem --help` | Lists every option |
 
@@ -197,10 +197,19 @@ With your password it only runs Apple's own tools, one step at a time, and only 
 | `~/Library/Application Support/hemorrhage` | A log of everything removed |
 | `--still` or `HEMORRHAGE_STILL=1` | Turns the animation off |
 | `NO_COLOR` | Turns colour off |
+| `HEMORRHAGE_NO_UPDATE_CHECK=1` | Stops the menu from looking for a new version |
 
 Mole's own files in `~/.config/mole` count too: your `whitelist` adds to Mole's, and your `purge_paths` replaces Mole's.
 
 When output goes to a file or another program, hemorrhage prints a plain list.
+
+## Updates
+
+`hem update` does the whole update. With Homebrew, mise, Nix or MacPorts it runs that tool for you. Any other copy is downloaded from the GitHub release, checked against its checksum, started once, and only then put in place. If a step fails, the version you have stays.
+
+Version 0.1.0 can't do this yet. It only prints the command to run.
+
+When you open the menu, hemorrhage looks for a new version in the background, at most once a day. If there is one, the menu says so and <kbd>u</kbd> updates. It asks GitHub for the version number, or mise if that's how you installed it, and sends nothing about you or your Mac. No other command looks.
 
 ## Speed
 

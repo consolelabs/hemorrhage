@@ -212,22 +212,103 @@ def completions():
     shutil.rmtree(root)
 
 
+FAKE_CURL = """#!/bin/sh
+cd "HOME" || exit 1
+for last; do :; done
+out=
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+echo "$last" >> asked
+[ -n "$out" ] && [ "$out" != /dev/null ] && dirname "$out" >> folders
+[ -e offline ] && exit 6
+case "$last" in
+  */releases/latest) printf 'https://github.com/consolelabs/hemorrhage/releases/tag/v%s' "$(cat newest)" ;;
+  *hemorrhage.rb) printf 'url "https://github.com/consolelabs/hemorrhage/releases/download/v%s/x.tar.gz"\\n' "$(cat newest)" ;;
+  *) cp "release/${last##*/}" "$out" ;;
+esac
+"""
+
+
+def program(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+    os.chmod(path, 0o755)
+
+
+def offer(home, says="9.9.9", version="9.9.9"):
+    shutil.rmtree(f"{home}/release", ignore_errors=True)
+    program(f"{home}/release/hemorrhage", f"#!/bin/sh\necho hemorrhage {says}\n")
+    name = "hemorrhage-macos-arm64.tar.gz"
+    subprocess.run(["tar", "czf", name, "hemorrhage"], cwd=f"{home}/release", check=True)
+    with open(f"{home}/release/{name}.sha256", "w") as f:
+        subprocess.run(["shasum", "-a", "256", name], cwd=f"{home}/release", check=True, stdout=f)
+    program(f"{home}/bin/curl", FAKE_CURL.replace("HOME", home))
+    open(f"{home}/newest", "w").write(version)
+
+
 def updates():
     root, home = home_of()
-    shutil.copy(BIN, f"{home}/bin/hemorrhage")
 
-    def told(path):
-        r = subprocess.run([path, "update"], text=True, capture_output=True, stdin=subprocess.DEVNULL, env={"HOME": home, "PATH": "/usr/bin:/bin"})
-        return r.stdout if r.returncode == 1 else ""
-    real = os.path.realpath(home)
-    check("update of a downloaded copy names its folder", f'| tar xz -C "{real}/bin"' in told(f"{home}/bin/hemorrhage"))
-    for folder, line in [(".local/bin", "https://hemorrhage.console.so/install.sh | sh"), ("brew/Cellar/hemorrhage/0.1.0/bin", "brew upgrade hemorrhage"), ("mise/installs/github-consolelabs-hemorrhage/0.1.0", "mise upgrade github:consolelabs/hemorrhage")]:
-        os.makedirs(f"{home}/{folder}", exist_ok=True)
-        shutil.copy(BIN, f"{home}/{folder}/hemorrhage")
-        link = f"{home}/bin/linked"
-        os.symlink(f"{home}/{folder}/hemorrhage", link)
-        check(f"update names the command for {folder}", line in told(f"{home}/{folder}/hemorrhage") and line in told(link))
-        os.remove(link)
+    def go(path):
+        return subprocess.run([path, "update"], text=True, capture_output=True, stdin=subprocess.DEVNULL, env={"HOME": home, "PATH": "/usr/bin:/bin"})
+
+    def version(path):
+        return subprocess.run([path, "--version"], text=True, capture_output=True).stdout.strip()
+    mine = version(BIN)
+    tool = f"{home}/my tools/hemorrhage"
+    os.makedirs(os.path.dirname(tool))
+    shutil.copy(BIN, tool)
+    os.symlink("hemorrhage", f"{home}/my tools/hem")
+    offer(home)
+    open(f"{home}/offline", "w").close()
+    r = go(tool)
+    check("update says so when it can't look", r.returncode == 1 and "are you online?" in r.stdout and f'| tar xz -C "{home}/my tools"' in r.stdout and version(tool) == mine, r.stdout)
+    os.remove(f"{home}/offline")
+    for n in (mine.split()[-1], "0.0.9", "0.1.0", "later", "9.9", "9.9.9-beta"):
+        open(f"{home}/newest", "w").write(n)
+        r = go(tool)
+        check(f"update stays put when the newest is {n}", version(tool) == mine and r.returncode == (0 if n[0] == "0" else 1), r.stdout)
+    offer(home)
+    with open(f"{home}/release/hemorrhage-macos-arm64.tar.gz", "ab") as f:
+        f.write(b"x")
+    r = go(tool)
+    check("a download that doesn't match its checksum is dropped", r.returncode == 1 and "checksum" in r.stdout and version(tool) == mine, r.stdout)
+    offer(home, says="9.9.8")
+    r = go(tool)
+    check("a download of another version is dropped", r.returncode == 1 and "doesn't start" in r.stdout and version(tool) == mine, r.stdout)
+    offer(home)
+    r = go(f"{home}/my tools/hem")
+    check("update replaces a downloaded copy", r.returncode == 0 and "hemorrhage 9.9.9 is ready" in r.stdout and version(tool) == "hemorrhage 9.9.9" and os.access(tool, os.X_OK), r.stdout)
+    check("and keeps the short name", os.readlink(f"{home}/my tools/hem") == "hemorrhage" and sorted(os.listdir(f"{home}/my tools")) == ["hem", "hemorrhage"])
+    used = set(open(f"{home}/folders").read().split("\n")) - {""}
+    check("downloads never stay behind, not even failed ones", len(used) == 3 and not any(os.path.lexists(p) for p in used), used)
+    check("and writes it down", f"updated to 9.9.9" in open(f"{home}/{LOGS}/operations.log").read())
+    os.remove(tool)
+    shutil.copy(BIN, tool)
+    os.chmod(f"{home}/my tools", 0o555)
+    program(f"{home}/bin/sudo", f'#!/bin/sh\nchmod 755 "{home}/my tools"\n"$@"\n')
+    r = go(tool)
+    check("a folder that needs a password goes through sudo", r.returncode == 0 and "needs your password" in r.stdout and version(tool) == "hemorrhage 9.9.9", r.stdout)
+    brew = f"{home}/brew/Cellar/hemorrhage/0.1.0/bin/hemorrhage"
+    os.makedirs(os.path.dirname(brew))
+    shutil.copy(BIN, brew)
+    program(f"{home}/brew/bin/brew", f'#!/bin/sh\necho "$@" >> "{home}/brewed"\n')
+    os.symlink(brew, f"{home}/brew/bin/hemorrhage")
+    r = go(f"{home}/brew/bin/hemorrhage")
+    check("Homebrew updates its own copy", open(f"{home}/brewed").read() == "update\nupgrade hemorrhage\n", r.stdout)
+    check("and one that changed nothing isn't called done", r.returncode == 1 and "isn't version 9.9.9" in r.stdout and "brew upgrade hemorrhage" in r.stdout, r.stdout)
+    program(f"{home}/brew/bin/brew", f'#!/bin/sh\n[ "$1" = update ] && exit 1\nrm "{home}/brew/bin/hemorrhage"\ncp "{home}/release/hemorrhage" "{home}/brew/bin/hemorrhage"\n')
+    r = go(f"{home}/brew/bin/hemorrhage")
+    check("Homebrew's new version is checked", r.returncode == 0 and "hemorrhage 9.9.9 is ready" in r.stdout, r.stdout)
+    folder = f"{home}/mise/installs/github-consolelabs-hemorrhage"
+    os.makedirs(f"{folder}/0.1.0")
+    shutil.copy(BIN, f"{folder}/0.1.0/hemorrhage")
+    program(f"{home}/.local/bin/mise", f'#!/bin/sh\n[ "$1" = latest ] && exit 0\nexit 1\n')
+    r = go(f"{folder}/0.1.0/hemorrhage")
+    check("mise may hold a new version back", r.returncode == 0 and "a day after" in r.stdout, r.stdout)
+    program(f"{home}/.local/bin/mise", f'#!/bin/sh\n[ "$1" = latest ] && echo 9.9.9 && exit 0\nmkdir "{folder}/9.9.9"\ncp "{home}/release/hemorrhage" "{folder}/9.9.9/"\n')
+    r = go(f"{folder}/0.1.0/hemorrhage")
+    check("mise updates its own copy", r.returncode == 0 and "hemorrhage 9.9.9 is ready" in r.stdout, r.stdout)
     src = f"{home}/src-tree"
     os.makedirs(f"{src}/src")
     open(f"{src}/package.blood", "w").write('Package {\n    name: "hemorrhage"\n}\n')
@@ -962,7 +1043,80 @@ def stopping():
     shutil.rmtree(root)
 
 
-GROUPS = [repeats, macos_files, menus, installers, histories, completions, updates, uninstalls, analyzes, statuses, late_starts, second_thoughts, purged_folders, stopping, one_password, from_the_menu]
+def notices():
+    root, home = home_of()
+    tool = f"{home}/my tools/hemorrhage"
+    os.makedirs(os.path.dirname(tool))
+    shutil.copy(BIN, tool)
+    offer(home)
+    here = BIN
+    globals()["BIN"] = tool
+    kept = f"{home}/{LOGS}/newest"
+
+    def asked():
+        return len(open(f"{home}/asked").read().split()) if os.path.exists(f"{home}/asked") else 0
+
+    def opened(env=None, **more):
+        s = With(home, env=env, **more)
+        s.until("6. installer")
+        return s
+
+    def close(s):
+        s.send("q")
+        s.finish()
+    for args in (["clean", "--json"], ["status", "--json"], ["installer"], ["--version"]):
+        call(home, *args)
+    check("only the menu looks for a new version", asked() == 0)
+    close(opened(env={"HEMORRHAGE_NO_UPDATE_CHECK": "1"}))
+    check("and it can be turned off", asked() == 0 and not os.path.exists(f"{kept}.asked"))
+    open(f"{home}/offline", "w").close()
+    for _ in range(2):
+        s = opened()
+        check("without a connection the menu says nothing", "is out" not in s.last(), s.last())
+        close(s)
+    end = time.time() + 5
+    while (asked() == 0 or os.path.exists(f"{kept}.new")) and time.time() < end:
+        time.sleep(0.05)
+    time.sleep(0.3)
+    check("and it waits an hour before it looks again", asked() == 1 and not os.path.exists(kept) and not os.path.exists(f"{kept}.new"), asked())
+    os.remove(f"{home}/offline")
+    os.utime(f"{kept}.asked", (time.time() - 3700,) * 2)
+    close(opened())
+    end = time.time() + 5
+    while not os.path.exists(kept) and time.time() < end:
+        time.sleep(0.05)
+    check("then it looks once more", asked() == 2 and "9.9.9" in open(kept).read(), asked())
+    s = opened()
+    check("the menu says a new version is out", s.until("9.9.9 is out. u update", 5), s.last())
+    close(s)
+    check("and doesn't look again that day", asked() == 2, asked())
+    s = opened(env={"HEMORRHAGE_NO_UPDATE_CHECK": "1"})
+    check("turned off, it doesn't say so either", "is out" not in s.last(), s.last())
+    close(s)
+    for bad in ("0.0.1", "https://github.com/consolelabs/hemorrhage/releases/tag/v9.9.9\x1b[31mred", "<html>", ""):
+        open(kept, "w").write(bad)
+        s = opened()
+        check(f"an answer it can't use is ignored: {bad[-12:]!r}", "is out" not in s.last(), s.last())
+        s.send("u")
+        check("and u does nothing", s.until("6. installer", 2), s.last())
+        close(s)
+    open(kept, "w").write("https://github.com/consolelabs/hemorrhage/releases/tag/v9.9.9")
+    for rows, cols in ((24, 80), (18, 60), (13, 60), (8, 40), (5, 30)):
+        s = opened(rows=rows, cols=cols) if rows > 8 else With(home, rows=rows, cols=cols)
+        s.read(0.5)
+        check(f"the notice never pushes the menu out at {rows}x{cols}", "1. clean" in s.last(), s.last())
+        close(s)
+    s = opened()
+    s.until("9.9.9 is out", 5)
+    s.send("u")
+    code = s.finish()
+    now = subprocess.run([tool, "--version"], text=True, capture_output=True).stdout.strip()
+    globals()["BIN"] = here
+    check("u updates and closes the old version", code == 0 and now == "hemorrhage 9.9.9", (code, now, s.all[-600:]))
+    shutil.rmtree(root)
+
+
+GROUPS = [repeats, macos_files, menus, installers, histories, completions, updates, notices, uninstalls, analyzes, statuses, late_starts, second_thoughts, purged_folders, stopping, one_password, from_the_menu]
 if len(sys.argv) > 2 and os.environ.get("GROUP"):
     GROUPS[int(os.environ["GROUP"])]()
     sys.exit(1 if failed else 0)

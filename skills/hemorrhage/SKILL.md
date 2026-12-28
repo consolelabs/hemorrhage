@@ -29,6 +29,8 @@ mkdir -p ~/.local/bin && curl -fsSL https://github.com/consolelabs/hemorrhage/re
 
 If `~/.local/bin` isn't on the `PATH`, call it as `~/.local/bin/hemorrhage`.
 
+To get a newer version, tell the user you're about to run `hemorrhage update`, then run it. It updates the copy the same way it was installed. Version 0.1.0 only prints the command to run instead. If it needs a password, let the user run it in their own terminal.
+
 ## Look
 
 Nothing in this table deletes anything.

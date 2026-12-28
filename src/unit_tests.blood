@@ -582,3 +582,34 @@ test "update names the command that fits the install" {
     assert hemorrhage.update.command_for(h, "/usr/local/bin/hemorrhage", false).ends_with("| sudo tar xz -C \"/usr/local/bin\"")
     assert hemorrhage.update.command_for(h, "/Users/a/my tools/hemorrhage", true).ends_with("| tar xz -C \"/Users/a/my tools\"")
 }
+
+test "only a plain version number counts as an answer" {
+    assert hemorrhage.update.version_in("https://github.com/consolelabs/hemorrhage/releases/tag/v0.1.2") == "0.1.2"
+    assert hemorrhage.update.version_in("  url \"https://github.com/consolelabs/hemorrhage/releases/download/v0.12.3/hemorrhage-macos-arm64.tar.gz\"\n  sha256 \"aa\"\n") == "0.12.3"
+    assert hemorrhage.update.version_in("0.1.2\n") == "0.1.2"
+    for bad in ["", "1.2", "1.2.3.4", "1.2.x", "1..2", "+1.2.3", "1.2.3-beta", "v1.2.3", "1.2.3 4", "1234567.0.0", "https://github.com/consolelabs/hemorrhage/releases", "https://github.com/a/releases/tag/hemorrhage-v0.1.0"] { assert hemorrhage.update.version_in(bad) == "" }
+}
+
+test "a version is newer by its numbers" {
+    for p in [("0.1.1", "0.1.0"), ("0.1.10", "0.1.9"), ("0.2.0", "0.1.99"), ("1.0.0", "0.9.9")] {
+        assert hemorrhage.update.is_newer(p.0, p.1) && !hemorrhage.update.is_newer(p.1, p.0)
+    }
+    assert !hemorrhage.update.is_newer("0.1.1", "0.1.1") && !hemorrhage.update.is_newer("", "0.1.0") && !hemorrhage.update.is_newer("9.9", "0.1.0")
+}
+
+test "it looks for a new version once a day, or an hour after a failure" {
+    let now: i64 = 1800000000
+    let never = std.i64.MAX / 2
+    assert hemorrhage.update.is_due(now, never, never)
+    assert hemorrhage.update.is_due(now, now - 86400, now - 86400) && !hemorrhage.update.is_due(now, now - 86399, now - 86399)
+    assert hemorrhage.update.is_due(now, never, now - 3600) && !hemorrhage.update.is_due(now, never, now - 3599)
+    assert !hemorrhage.update.is_due(now, now - 90000, now - 60)
+    assert hemorrhage.update.is_due(now, now + 90000, now + 90000)
+}
+
+test "an update knows where the new version lands" {
+    let h = "/Users/a"
+    assert hemorrhage.update.next_path(h, "/opt/homebrew/Cellar/hemorrhage/0.1.0/bin/hemorrhage", "0.1.2") == "/opt/homebrew/bin/hemorrhage"
+    assert hemorrhage.update.next_path(h, "/Users/a/.local/share/mise/installs/github-consolelabs-hemorrhage/0.1.0/hemorrhage", "0.1.2") == "/Users/a/.local/share/mise/installs/github-consolelabs-hemorrhage/0.1.2/hemorrhage"
+    assert hemorrhage.update.next_path(h, "/Users/a/bin/hemorrhage", "0.1.2") == "/Users/a/bin/hemorrhage"
+}

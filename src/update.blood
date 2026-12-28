@@ -1,5 +1,52 @@
 namespace hemorrhage.update
 
+const RELEASES: str = "https://github.com/consolelabs/hemorrhage/releases"
+const FORMULA: str = "https://raw.githubusercontent.com/consolelabs/homebrew-tap/HEAD/Formula/hemorrhage.rb"
+const PACKED: str = "hemorrhage-macos-arm64.tar.gz"
+const IN_MISE: str = "github:consolelabs/hemorrhage"
+const HOUR: i64 = 3600
+
+@derive(Copy, Eq)
+pub enum From { Download, Brew, Nix, Mise, Port }
+
+pub fn from(own: str) -> From {
+    if own.contains("/Cellar/hemorrhage/") { return .Brew }
+    if own.starts_with("/nix/store/") { return .Nix }
+    if own.contains("/installs/github-consolelabs-hemorrhage/") { return .Mise }
+    if own == "/opt/local/bin/hemorrhage" { return .Port }
+    .Download
+}
+
+fn numbers(v: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for part in v.split(".") {
+        if part.is_empty() || part.len() > 6 { return [] }
+        for b in std.bytes.of_str(part) { if b < '0' || b > '9' { return [] } }
+        out.push(std.num.parse_u64(part) ?? 0)
+    }
+    if out.len() == 3 { out } else { [] }
+}
+
+pub fn version_in(text: str) -> str {
+    let found = text.trim()
+    for mark in ["/releases/tag/v", "/releases/download/v"] {
+        let part = text.split(mark)
+        if part.len() > 1 {
+            found = part[1].split("/")[0].trim()
+            break
+        }
+    }
+    if numbers(found).len() == 3 { found } else { "" }
+}
+
+pub fn is_newer(a: str, b: str) -> bool {
+    let x = numbers(a)
+    let y = numbers(b)
+    if x.len() != 3 || y.len() != 3 { return false }
+    for i in 0..3 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
 pub fn own_path() -> str needs { hemorrhage.procs.Kernel, std.sys.Fs } {
     let buf: Vec<u8> = std.Vec.filled(4096u64, 0u8)
     let n = hemorrhage.procs.Kernel.path(hemorrhage.procs.Kernel.getpid(), mut buf, 4096)
@@ -21,6 +68,69 @@ fn newest(dir: str) -> i64 needs { std.sys.Fs } {
     at
 }
 
+fn mise(home: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let there = hemorrhage.tools.which("mise")
+    if !there.is_empty() { return there }
+    if hemorrhage.config.exists("$home/.local/bin/mise") { "$home/.local/bin/mise" } else { "" }
+}
+
+fn curl(c: hemorrhage.kit.Ctx) -> str { if c.real { "/usr/bin/curl" } else { "${c.home}/bin/curl" } }
+
+fn question(c: hemorrhage.kit.Ctx, own: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let way = from(own)
+    if way == From.Mise {
+        let m = mise(c.home)
+        return if m.is_empty() { [] } else { [m, "latest", IN_MISE.clone()] }
+    }
+    if !hemorrhage.config.exists(curl(c)) { return [] }
+    let words: Vec<str> = [curl(c), "-fsS", "--proto", "=https", "--connect-timeout", "4", "--max-time", "10"]
+    let rest: Vec<str> = if way == From.Brew { ["--max-filesize", "65536", FORMULA.clone()] } else { ["-o", "/dev/null", "-w", "%{redirect_url}", "$RELEASES/latest"] }
+    for w in rest { words.push(w.clone()) }
+    words
+}
+
+fn answer(home: str, own: str) -> str {
+    let name = match from(own) {
+        .Brew => "newest-brew",
+        .Mise => "newest-mise",
+        _ => "newest",
+    }
+    "${hemorrhage.journal.folder(home)}/$name"
+}
+
+fn is_quiet(own: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    own.is_empty() || !(std.sys.Env.var("HEMORRHAGE_NO_UPDATE_CHECK") ?? "").is_empty() || !source_of(own).is_empty()
+}
+
+pub fn is_due(now: i64, answered: i64, asked: i64) -> bool {
+    let fresh = answered <= now && now - answered < 24 * HOUR
+    let waiting = asked <= now && now - asked < HOUR
+    !fresh && !waiting
+}
+
+pub fn ask(c: hemorrhage.kit.Ctx) needs { hemorrhage.procs.Kernel, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let own = own_path()
+    if is_quiet(own) { return }
+    let to = answer(c.home, own)
+    if !is_due(c.now, hemorrhage.clean.changed_at(to), hemorrhage.clean.changed_at("$to.asked")) { return }
+    let words: Vec<str> = ["/bin/sh", "-c", "(to=\"$$1\"; shift; if \"$$@\" > \"$$to.new\"; then mv -f \"$$to.new\" \"$$to\"; else rm -f \"$$to.new\"; fi) > /dev/null 2>&1 < /dev/null &", "sh", to.clone()]
+    let rest = question(c, own)
+    if rest.len() == 0 { return }
+    for w in rest { words.push(w.clone()) }
+    try {
+        std.sys.Fs.make_dir_all(hemorrhage.journal.folder(c.home))?
+        std.sys.Fs.write_atomic("$to.asked", std.bytes.of_str(""))?
+    } catch { std.sys.IoError { .. } => return }
+    let _ = hemorrhage.tool.run(words, "/", 5)
+}
+
+pub fn news(home: str) -> str needs { hemorrhage.procs.Kernel, std.sys.Env, std.sys.Fs } {
+    let own = own_path()
+    if is_quiet(own) { return "" }
+    let v = version_in(hemorrhage.kit.text(answer(home, own)))
+    if is_newer(v, hemorrhage.VERSION) { v } else { "" }
+}
+
 fn failed(l: hemorrhage.screen.Look, why: str) -> u8 needs { std.sys.Stdio } {
     hemorrhage.kit.summary(l, "update incomplete", [why.clone(), l.gray("the version you have still works.")])
     1
@@ -37,15 +147,123 @@ pub fn command_for(home: str, own: str, writable: bool) -> str {
     "curl -fsSL https://github.com/consolelabs/hemorrhage/releases/latest/download/hemorrhage-macos-arm64.tar.gz | ${if writable { "" } else { "sudo " }}tar xz -C \"$dir\""
 }
 
+fn stuck(l: hemorrhage.screen.Look, why: str, by_hand: str) -> u8 needs { std.sys.Stdio } {
+    hemorrhage.kit.summary(l, "update incomplete", [why.clone(), l.gray("the version you have still works."), "", "to do it yourself, run this:", by_hand.clone()])
+    1
+}
+
+fn version_at(path: str) -> str needs { std.sys.Process } {
+    let got = hemorrhage.tool.run([path.clone(), "--version"], "/", 10)
+    let said = got.out.trim()
+    if got.code != 0 || !said.starts_with("hemorrhage ") { return "" }
+    version_in(said[11..said.len()])
+}
+
+fn put(c: hemorrhage.kit.Ctx, own: str, newest: str, tmp: str) -> str needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    for name in [PACKED.clone(), "$PACKED.sha256"] {
+        if hemorrhage.tool.run([curl(c), "-fsSL", "--proto", "=https", "--connect-timeout", "10", "--max-time", "300", "-o", "$tmp/$name", "$RELEASES/download/v$newest/$name"], "/", 310).code != 0 { return "couldn't download version $newest." }
+    }
+    if hemorrhage.tool.run(["/usr/bin/shasum", "-a", "256", "-c", "$PACKED.sha256"], tmp, 30).code != 0 { return "the download doesn't match its checksum." }
+    if hemorrhage.tool.run(["/usr/bin/tar", "xzf", PACKED.clone(), "hemorrhage"], tmp, 30).code != 0 { return "couldn't unpack the download." }
+    let made = "$tmp/hemorrhage"
+    if version_at(made) != newest { return "the new version doesn't start on this Mac." }
+    let words: Vec<str> = ["/usr/bin/install", "-S", "-m", "755", made, own.clone()]
+    if hemorrhage.admin.writable(hemorrhage.rules.split_last(own).0) {
+        if hemorrhage.tool.run(words, "/", 30).code != 0 { return "couldn't replace ${hemorrhage.view.short(c.home, own)}." }
+        return ""
+    }
+    hemorrhage.kit.say("  replacing ${hemorrhage.view.short(c.home, own)} needs your password.\n")
+    let all: Vec<str> = [hemorrhage.admin.of(c.home, c.real).sudo.clone()]
+    for w in words { all.push(w.clone()) }
+    if hemorrhage.tool.attach(all) != 0 { return "couldn't replace ${hemorrhage.view.short(c.home, own)}." }
+    ""
+}
+
+fn download(c: hemorrhage.kit.Ctx, own: str, newest: str) -> str needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let made = hemorrhage.tool.run(["/usr/bin/mktemp", "-d", "-t", "hemorrhage"], "/", 5)
+    let tmp = std.sys.Fs.resolve(made.out.trim()) catch { std.sys.IoError { .. } => "" }
+    if made.code != 0 || !tmp.starts_with("/") { return "couldn't make a temporary folder." }
+    let why = put(c, own, newest, tmp)
+    for name in [PACKED.clone(), "$PACKED.sha256", "hemorrhage"] { let _ = hemorrhage.kit.delete_file("$tmp/$name") }
+    std.sys.Fs.remove(tmp) catch { std.sys.IoError { .. } => () }
+    why
+}
+
+fn managed(c: hemorrhage.kit.Ctx, own: str) -> str needs { hemorrhage.procs.Kernel, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let sudo = hemorrhage.admin.of(c.home, c.real).sudo.clone()
+    let quiet: Vec<str> = ["/usr/bin/env", "HOMEBREW_NO_ENV_HINTS=1", "HOMEBREW_NO_AUTO_UPDATE=1"]
+    match from(own) {
+        .Brew => {
+            let brew = "${own.split("/Cellar/hemorrhage/")[0]}/bin/brew"
+            if !hemorrhage.config.exists(brew) { return "can't find Homebrew at ${hemorrhage.view.short(c.home, brew)}." }
+            let _ = hemorrhage.tool.attach([brew.clone(), "update"])
+            for w in [brew, "upgrade", "hemorrhage"] { quiet.push(w.clone()) }
+            if hemorrhage.tool.attach(quiet) != 0 { return "Homebrew couldn't update it." }
+        }
+        .Mise => if hemorrhage.tool.attach([mise(c.home), "upgrade", IN_MISE.clone()]) != 0 { return "mise couldn't update it." },
+        .Port => {
+            let port = "/opt/local/bin/port"
+            if hemorrhage.tool.attach([sudo.clone(), port.clone(), "selfupdate"]) != 0 || hemorrhage.tool.attach([sudo, port, "upgrade", "hemorrhage"]) != 0 { return "MacPorts couldn't update it." }
+        }
+        _ => {
+            let there = hemorrhage.tools.which("nix")
+            let nix = if there.is_empty() { "/nix/var/nix/profiles/default/bin/nix" } else { there }
+            if hemorrhage.tool.attach([nix, "profile", "upgrade", "hemorrhage"]) != 0 { return "Nix couldn't update it." }
+        }
+    }
+    ""
+}
+
+pub fn next_path(home: str, own: str, newest: str) -> str {
+    match from(own) {
+        .Brew => "${own.split("/Cellar/hemorrhage/")[0]}/bin/hemorrhage",
+        .Nix => "$home/.nix-profile/bin/hemorrhage",
+        .Mise => {
+            let part = own.split("/installs/github-consolelabs-hemorrhage/")
+            let rest = part[1].split("/")
+            "${part[0]}/installs/github-consolelabs-hemorrhage/$newest/${rest[rest.len() - 1]}"
+        }
+        _ => own.clone(),
+    }
+}
+
+fn upgrade(c: hemorrhage.kit.Ctx, own: str) -> u8 needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let l = c.look
+    let way = from(own)
+    let by_hand = command_for(c.home, own, hemorrhage.admin.writable(hemorrhage.rules.split_last(own).0))
+    if own.is_empty() { return stuck(l, "can't tell where hemorrhage is installed.", by_hand) }
+    let words = question(c, own)
+    if words.len() == 0 { return stuck(l, "can't find ${if way == From.Mise { "mise" } else { "curl" }}.", by_hand) }
+    hemorrhage.kit.say("\n  ${l.gray("looking for a newer version")}\n")
+    let got = hemorrhage.tool.run(words, "/", 30)
+    let newest = version_in(got.out)
+    if got.code != 0 || (newest.is_empty() && way != From.Mise) { return stuck(l, "couldn't look up the newest version. are you online?", by_hand) }
+    if !is_newer(newest, hemorrhage.VERSION) {
+        let lines: Vec<str> = ["you have the newest version, ${hemorrhage.VERSION}."]
+        if way == From.Mise { lines.push(l.gray("mise offers a new version a day after it comes out.")) }
+        hemorrhage.kit.summary(l, "update", lines)
+        return 0
+    }
+    hemorrhage.kit.say("  ${l.gray("getting version $newest")}\n")
+    let why = if way == From.Download { download(c, own, newest) } else { managed(c, own) }
+    if !why.is_empty() { return stuck(l, why, by_hand) }
+    let path = next_path(c.home, own, newest)
+    if way != From.Nix || hemorrhage.config.exists(path) {
+        let now = version_at(path)
+        if now.is_empty() || is_newer(newest, now) { return stuck(l, "it finished, but ${hemorrhage.view.short(c.home, path)} isn't version $newest.", by_hand) }
+    }
+    let log = hemorrhage.journal.plain(c.home, "update")
+    log.row("UPDATED", path, "updated to $newest")
+    log.save(1, 0)
+    hemorrhage.kit.summary(l, "update complete", ["hemorrhage $newest is ready.", l.gray(hemorrhage.view.short(c.home, path))])
+    0
+}
+
 pub fn run(c: hemorrhage.kit.Ctx, force: bool) -> u8 needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let l = c.look
     let own = own_path()
     let dir = source_of(own)
-    if dir.is_empty() {
-        let folder = hemorrhage.rules.split_last(own).0
-        hemorrhage.kit.summary(l, "update", ["you have version ${hemorrhage.VERSION}. to get the newest one, run this:", "", command_for(c.home, own, hemorrhage.admin.writable(folder))])
-        return 1
-    }
+    if dir.is_empty() { return upgrade(c, own) }
     if !force && newest(dir) <= hemorrhage.clean.changed_at(own) {
         hemorrhage.kit.summary(l, "update", ["already built from the newest source, version ${hemorrhage.VERSION}.", l.gray(hemorrhage.view.short(c.home, dir))])
         return 0
