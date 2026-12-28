@@ -41,6 +41,8 @@ pub fn parts(home: str) -> Vec<Part> needs { hemorrhage.procs.Kernel, std.sys.En
     if hemorrhage.kit.text(fish_short) == hemorrhage.completion.FISH_SHORT { out.push(Part { path: fish_short, how: "delete", note: "fish completion" }) }
     let config = hemorrhage.config.folder(home)
     if hemorrhage.config.exists(config) { out.push(Part { path: config, how: "trash", note: "your settings" }) }
+    let counts = hemorrhage.counts.folder(home)
+    if hemorrhage.config.exists(counts) { out.push(Part { path: counts, how: "trash", note: "saved counts" }) }
     let logs = hemorrhage.journal.folder(home)
     if hemorrhage.config.exists(logs) { out.push(Part { path: logs, how: "keep", note: "history" }) }
     out

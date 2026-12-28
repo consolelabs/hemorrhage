@@ -4,11 +4,11 @@ pub struct Place { label: str, path: str, insight: bool }
 
 pub struct Row { name: str, path: str, bytes: u64, dir: bool, link: bool = false, bits: u64 = 0, insight: bool = false, hint: str = "", hinted: bool = false }
 
-pub struct Page { path: str, rows: Vec<Row>, total: u64, at: u64 = 0, top: u64 = 0, query: str = "", on: Vec<str> = [], large: bool = false, note: str = "", snaps: u64 = 0 }
+pub struct Page { path: str, rows: Vec<Row>, total: u64, at: u64 = 0, top: u64 = 0, query: str = "", on: Vec<str> = [], large: bool = false, note: str = "", snaps: u64 = 0, counted: i64 = 0 }
 
 pub struct Mark { path: str, at: u64, top: u64 }
 
-pub struct World { trees: Vec<hemorrhage.tree.Tree>, places: Vec<Place>, back: Vec<Mark>, surveyed: bool }
+pub struct World { trees: Vec<hemorrhage.tree.Tree>, places: Vec<Place>, back: Vec<Mark>, surveyed: bool, counted: i64 = 0 }
 
 const DAY: i64 = 86400
 
@@ -62,8 +62,12 @@ pub fn World.find(w: World, path: str) -> Option<(u64, u64)> {
     .None
 }
 
+fn World.is_old(w: World, path: str, now: i64) -> bool {
+    if w.find(path) is .Some(f) { w.trees[f.0].at[f.1] < now || w.trees[f.0].bits[f.1] & hemorrhage.tree.CUT != 0 } else { true }
+}
+
 fn World.weigh(w: World, path: str) -> (u64, u64) {
-    if w.find(path) is .Some(f) { (w.trees[f.0].bytes[f.1], w.trees[f.0].bits[f.1]) } else { (0, 0) }
+    if w.find(path) is .Some(f) { (w.trees[f.0].bytes[f.1], w.trees[f.0].bits[f.1] & hemorrhage.tree.SHOWN) } else { (0, 0) }
 }
 
 fn old_downloads(w: World, path: str, now: i64) -> u64 needs { hemorrhage.mac.Sys } {
@@ -94,7 +98,7 @@ fn listing(w: World, path: str, mut buf: Vec<u8>, before: i64) -> Vec<Row> needs
         if !e.broken && !hidden && (before == 0 || e.changed < before) {
             if e.kind == hemorrhage.mac.DIR {
                 let id = kids.get(name) ?? 0
-                if id > 0 { out.push(Row { path: "$base/$name", name, bytes: w.trees[which].bytes[id], dir: true, bits: w.trees[which].bits[id] }) }
+                if id > 0 { out.push(Row { path: "$base/$name", name, bytes: w.trees[which].bytes[id], dir: true, bits: w.trees[which].bits[id] & hemorrhage.tree.SHOWN }) }
             } else {
                 let tied = e.links > 1 || e.clones > 1
                 let key = if e.links > 1 { "l${e.ino}" } else { "c${e.clone}" }
@@ -129,20 +133,37 @@ fn overview_rows(w: World, home: str, now: i64) -> (Vec<Row>, u64) needs { hemor
     (move out, total)
 }
 
-fn World.survey(mut w: World, c: hemorrhage.kit.Ctx, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> bool needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Fs, std.tasks.Tasks } {
+fn World.survey(mut w: World, c: hemorrhage.kit.Ctx, again: bool, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> bool needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Fs, std.tasks.Tasks } {
     w.places = places(c.home)
     let roots: Vec<str> = []
     for p in w.places { if !p.insight && p.path != "${c.home}/Library" && hemorrhage.mac.ident_at(p.path).is_some() { roots.push(p.path.clone()) } }
-    let t = hemorrhage.tree.scan(c.home, roots, ["${c.home}/Library/Mobile Documents", "${c.home}/Library/CloudStorage"], c.threads, show, stage)
+    let old = if again { hemorrhage.counts.none() } else { hemorrhage.counts.load(c.home, "", c.now) }
+    if old.is_current(roots) {
+        w.counted = old.counted()
+        let t = old.whole()
+        t.lighten()
+        w.trees = [move t]
+        w.surveyed = true
+        return true
+    }
+    let t = hemorrhage.tree.scan_with(c.home, roots, ["${c.home}/Library/Mobile Documents", "${c.home}/Library/CloudStorage"], c.threads, show, stage, old, c.now)
     if t.stopped { return false }
+    hemorrhage.counts.keep(c.home, "", t, c.now)
+    t.lighten()
+    w.counted = 0
     w.trees = [move t]
     w.surveyed = true
     true
 }
 
-fn World.learn(mut w: World, c: hemorrhage.kit.Ctx, path: str, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> bool needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.tasks.Tasks } {
-    let t = hemorrhage.tree.scan(c.home, [path.clone()], [], c.threads, show, stage)
+fn World.learn(mut w: World, c: hemorrhage.kit.Ctx, path: str, again: bool, keep: bool, show: Option<hemorrhage.screen.Look>, stage: std.sync.Mutex<hemorrhage.stage.Stage>) -> bool needs { hemorrhage.mac.Sys, hemorrhage.metal.Metal, std.sys.Fs, std.tasks.Tasks } {
+    let old = if again { hemorrhage.counts.none() } else { hemorrhage.counts.load(c.home, path, c.now) }
+    if !again && old.at(path).is_none() { old = hemorrhage.counts.load(c.home, "", c.now) }
+    let t = hemorrhage.tree.scan_with(c.home, [path.clone()], [], c.threads, show, stage, old, c.now)
     if t.stopped { return false }
+    if again { hemorrhage.counts.forget(c.home, [path.clone()]) }
+    if keep || again || old.rows == 0 { hemorrhage.counts.keep(c.home, path, t, c.now) }
+    t.lighten()
     let fresh = t.bytes[1]
     let kept: Vec<hemorrhage.tree.Tree> = []
     for x in std.mem.take(mut w.trees) { if x.roots.len() > 1 || x.roots[0].0 != path { kept.push(x.clone()) } }
@@ -238,6 +259,7 @@ fn fill(mut p: Page, w: World, c: hemorrhage.kit.Ctx) needs { hemorrhage.mac.Sys
         let (rows, total) = overview_rows(w, c.home, c.now)
         p.rows = move rows
         p.total = total
+        p.counted = w.counted
     } else if p.large {
         p.rows = largest(w, p.path)
         p.total = w.weigh(p.path).0
@@ -364,6 +386,7 @@ fn draw(l: hemorrhage.screen.Look, mut p: Page, c: hemorrhage.kit.Ctx, first: bo
     if !p.note.is_empty() { facts.push(p.note.clone()) } else if p.on.len() > 0 { facts.push("${p.on.len()} selected, ${hemorrhage.view.size(sum)}") }
     if p.path.is_empty() {
         facts.push("${hemorrhage.view.size(hemorrhage.mac.free_space("/"))} free")
+        if p.counted > 0 && c.now - p.counted >= 60 { facts.push("counted ${hemorrhage.counts.ago(c.now - p.counted)}") }
         if p.snaps > 0 { facts.push("${hemorrhage.view.count(p.snaps, "local snapshot", "local snapshots")} not listed") }
     }
     f.line("  ${l.stamp(hemorrhage.view.size(p.total))}${if l.color { " " } else { "  " }}${l.gray(hemorrhage.screen.clip(std.text.join(facts, ", "), size.cols - 15))}")
@@ -558,15 +581,15 @@ fn enter(mut p: Page, mut w: World, c: hemorrhage.kit.Ctx, path: str, again: boo
     if path.is_empty() {
         if again || !w.surveyed {
             let snaps = if c.real { count_snapshots(hemorrhage.tool.run(["/usr/bin/tmutil", "listlocalsnapshots", "/"], "/", 3).out) } else { 0 }
-            if !w.survey(c, show, stage) { return false }
+            if !w.survey(c, again, show, stage) { return false }
             p.snaps = snaps
         }
-    } else if again || w.find(path).is_none() {
+    } else if again || w.is_old(path, c.now) {
         if hemorrhage.mac.ident_at(path).is_none() {
             p.note = "can't open ${hemorrhage.rules.split_last(path).1}"
             return false
         }
-        if !w.learn(c, path, show, stage) {
+        if !w.learn(c, path, again, false, show, stage) {
             p.note = "stopped"
             return false
         }
@@ -584,7 +607,7 @@ pub fn explore(c: hemorrhage.kit.Ctx, start: str, mut t: hemorrhage.term.Term, s
     let show: Option<hemorrhage.screen.Look> = if std.tasks.Tasks.width() > 1 { .Some(l) } else { .None }
     let w = World { trees: [], places: [], back: [], surveyed: false }
     let p = Page { path: start.clone(), rows: [], total: 0 }
-    if !enter(mut p, mut w, c, start, true, show, stage) { return .Left { note: if p.note.is_empty() { "stopped." } else { "${p.note}." } } }
+    if !enter(mut p, mut w, c, start, false, show, stage) { return .Left { note: if p.note.is_empty() { "stopped." } else { "${p.note}." } } }
     let was = (0u64, 0u64)
     let dirty = true
     t.drain()
@@ -774,7 +797,7 @@ pub fn print(c: hemorrhage.kit.Ctx, paths: Vec<str>, json: bool, stage: std.sync
         let start = std.perf.now_ns()
         let w = World { trees: [], places: [], back: [], surveyed: false }
         let path = if given.is_empty() { "" } else { std.sys.Fs.resolve(given) catch { std.sys.IoError { .. } => "-" } }
-        let ok = if path.is_empty() { w.survey(c, .None, stage) } else { path != "-" && hemorrhage.mac.ident_at(path).is_some() && w.learn(c, path, .None, stage) }
+        let ok = if path.is_empty() { w.survey(c, false, .None, stage) } else { path != "-" && hemorrhage.mac.ident_at(path).is_some() && w.learn(c, path, false, true, .None, stage) }
         if !ok {
             let why = if path != "-" && !hemorrhage.config.is_folder(path) { "not a folder" } else { "can't open it" }
             code = 1

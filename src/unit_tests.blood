@@ -366,6 +366,56 @@ test "the disk tree adds up" {
     assert t.bytes[1] == 130 && t.bytes[3] == 0
 }
 
+test "saved counts" {
+    let R = hemorrhage.tree.FOLD
+    let part = hemorrhage.tree.Part { recs: [], large: [], ties: [], seen: 0 }
+    part.recs.push(hemorrhage.tree.Rec { id: 2, parent: 1, name: "big", bytes: 20000000, files: 2, bits: 0, ino: 22, stamp: 220, at: 1000 })
+    part.recs.push(hemorrhage.tree.Rec { id: 3, parent: 2, name: "deep", bytes: 50000000, files: 200, bits: 0, ino: 33, stamp: 330, at: 900 })
+    part.recs.push(hemorrhage.tree.Rec { id: 4, parent: 1, name: "small", bytes: 10, files: 1, bits: 0, ino: 44, stamp: 440, at: 1000 })
+    part.recs.push(hemorrhage.tree.Rec { id: 5, parent: 4, name: "in", bytes: 20, files: 2, bits: 0, ino: 55, stamp: 550, at: 1000 })
+    part.recs.push(hemorrhage.tree.Rec { id: 6, parent: 1, name: "shut", bytes: 0, files: 0, bits: hemorrhage.tree.UNREAD, ino: 66, stamp: 660, at: 1000 })
+    part.recs.push(hemorrhage.tree.Rec { id: 7, parent: 1, name: "cache", bytes: 5, files: 1, bits: R, ino: 77, stamp: 770, at: 1000 })
+    part.recs.push(hemorrhage.tree.Rec { id: 1, parent: 0, name: "", bytes: 1, files: 1, bits: 0, ino: 11, stamp: 110, at: 1000 })
+    part.ties.push(hemorrhage.tree.Tie { dir: 3, id: 9, dev: 1, link: true, bytes: 100 })
+    part.ties.push(hemorrhage.tree.Tie { dir: 3, id: 9, dev: 1, link: true, bytes: 100 })
+    part.ties.push(hemorrhage.tree.Tie { dir: 5, id: 9, dev: 1, link: true, bytes: 100 })
+    part.large.push(hemorrhage.tree.Large { dir: 3, name: "film.mov", bytes: 40000000 })
+    let t = hemorrhage.tree.build([("/x", 1)], 8, [move part])
+    let raw = std.bytes.Bytes.into_vec(hemorrhage.counts.pack(t, 1000))
+    let o = hemorrhage.counts.parse(raw.clone(), 2000)
+    assert o.rows == 6 && o.ties == 2 && o.large == 1 && o.counted() == 1000
+    let back = o.whole()
+    assert back.at[1] == 900 && back.bytes[1] == t.bytes[1] && back.files[1] == t.files[1]
+    for x in ["/x/big", "/x/big/deep", "/x/small", "/x/cache"] { assert back.bytes[back.find(x)] + 100 >= t.bytes[t.find(x)] && back.files[back.find(x)] == t.files[t.find(x)] }
+    assert back.find("/x/small/in") == 0 && back.bits[back.find("/x/small")] & hemorrhage.tree.CUT != 0
+    assert back.path(back.large[0].dir) == "/x/big/deep" && back.large[0].name == "film.mov"
+    let big = o.at("/x/big") ?? 99
+    assert o.fits(big, 22, 220, false)
+    assert !o.fits(big, 22, 221, false) && !o.fits(big, 23, 220, false) && !o.fits(big, 22, 220, true)
+    assert o.fits(o.at("/x/cache") ?? 99, 77, 770, true)
+    assert !o.fits(o.at("/x/shut") ?? 99, 66, 660, false)
+    assert o.at("/x/none").is_none() && o.at("/xy").is_none()
+    assert o.is_current(["/x"]) && !o.is_current(["/x", "/y"]) && !o.is_current(["/y"])
+    let late = hemorrhage.counts.parse(raw.clone(), 900 + hemorrhage.counts.KEEP + 1)
+    assert late.is_current(["/x"]) && !late.fits(big, 22, 220, false)
+    assert !hemorrhage.counts.parse(raw.clone(), 1001 + hemorrhage.counts.KEEP).is_current(["/x"])
+    assert !hemorrhage.counts.parse(raw.clone(), 500).is_current(["/x"])
+    assert !o.spoil(["/y/a"]) && o.is_current(["/x"])
+    assert o.spoil(["/x/big/gone.txt"])
+    assert !o.is_current(["/x"]) && !o.fits(big, 22, 220, false) && o.opens(big) && o.fits(o.at("/x/big/deep") ?? 99, 33, 330, false)
+    assert o.spoil(["/x/big"]) && !o.opens(big)
+    let all = hemorrhage.counts.parse(raw.clone(), 2000)
+    assert all.spoil(["/"]) && !all.is_current(["/x"]) && !all.opens(0)
+    for cut in [0u64, 10, 31, 32, 95, raw.len() - 1] { assert hemorrhage.counts.parse(raw.slice(0, cut), 2000).rows == 0 }
+    for at in [0u64, 8, 12, 20, 32, 40, 32 + 6 * 64 + 52] {
+        let bad = raw.clone()
+        bad[at] = 255
+        assert hemorrhage.counts.parse(move bad, 2000).rows == 0
+    }
+    assert hemorrhage.counts.name_of("") == "overview" && hemorrhage.counts.name_of("/a") != hemorrhage.counts.name_of("/b")
+    assert hemorrhage.counts.ago(300) == "5m ago" && hemorrhage.counts.ago(7200) == "2h ago" && hemorrhage.counts.ago(200000) == "2d ago"
+}
+
 test "app ids and names" {
     assert hemorrhage.apps.is_id("com.example.app-x")
     assert !hemorrhage.apps.is_id("example") && !hemorrhage.apps.is_id("com..x") && !hemorrhage.apps.is_id("com.a_b") && !hemorrhage.apps.is_id("com.a/../b")

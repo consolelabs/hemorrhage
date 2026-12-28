@@ -1,0 +1,349 @@
+namespace hemorrhage.counts
+
+pub const KEEP: i64 = 604800
+const ROW: u64 = 64
+const PIECE: u64 = 24
+const HEAD: u64 = 32
+const MAGIC: u64 = 3558127062137825640
+const FILES: u64 = 20
+const MOST: u64 = 52428800
+const NOWHERE: u64 = 18446744073709551615
+
+pub struct Old { raw: Vec<u8>, rows: u64, ties: u64, large: u64, now: i64 }
+
+pub fn none() -> Old { Old { raw: [], rows: 0, ties: 0, large: 0, now: 0 } }
+
+pub fn folder(home: str) -> str { "${hemorrhage.journal.folder(home)}/counts" }
+
+pub fn name_of(path: str) -> str {
+    if path.is_empty() { return "overview" }
+    let h: u64 = 1469598103
+    for b in std.bytes.of_str(path) { h = ((h ^ b.to_u64()) * 16777619) & 549755813887 }
+    "folder-$h"
+}
+
+fn Old.small(o: Old, k: u64, at: u64) -> u64 { std.bytes.load_u32_le(o.raw, HEAD + k * ROW + at).to_u64() }
+fn Old.big(o: Old, k: u64, at: u64) -> u64 { std.bytes.load_u64_le(o.raw, HEAD + k * ROW + at) }
+pub fn Old.end(o: Old, k: u64) -> u64 { o.small(k, 0) }
+fn Old.bits(o: Old, k: u64) -> u64 { o.small(k, 28) }
+fn Old.piece(o: Old, i: u64) -> u64 { HEAD + (o.rows + 1) * ROW + i * PIECE }
+fn Old.words(o: Old) -> u64 { o.piece(o.ties + o.large) }
+
+fn Old.word(o: Old, at: u64, len: u64) -> str {
+    let from = o.words() + at
+    std.text.from_utf8_lossy(o.raw.view_of()[from..from + len])
+}
+
+pub fn Old.name(o: Old, k: u64) -> str { o.word(o.small(k, 8), o.small(k, 12)) }
+
+pub fn Old.counted(o: Old) -> i64 { if o.rows == 0 { 0 } else { std.bytes.load_i64_le(o.raw, 24) } }
+
+pub fn parse(move raw: Vec<u8>, now: i64) -> Old {
+    if raw.len() < HEAD + ROW || std.bytes.load_u64_le(raw, 0) != MAGIC { return none() }
+    let rows = std.bytes.load_u32_le(raw, 8).to_u64()
+    let ties = std.bytes.load_u32_le(raw, 12).to_u64()
+    let large = std.bytes.load_u32_le(raw, 16).to_u64()
+    let words = std.bytes.load_u32_le(raw, 20).to_u64()
+    if rows == 0 || raw.len() != HEAD + (rows + 1) * ROW + (ties + large) * PIECE + words { return none() }
+    let o = Old { raw: move raw, rows, ties, large, now }
+    if o.small(rows, 52) != ties || o.small(rows, 56) != large { return none() }
+    for k in 0..rows {
+        let up = o.small(k, 4)
+        let end = o.end(k)
+        if end <= k || end > rows || (up != 4294967295 && (up >= k || o.end(up) < end)) { return none() }
+        if o.small(k, 8) + o.small(k, 12) > words || o.small(k, 52) > o.small(k + 1, 52) || o.small(k, 56) > o.small(k + 1, 56) { return none() }
+    }
+    for i in ties..ties + large { if std.bytes.load_u32_le(o.raw, o.piece(i) + 12).to_u64() + std.bytes.load_u32_le(o.raw, o.piece(i) + 16).to_u64() > words { return none() } }
+    o
+}
+
+pub fn load(home: str, path: str, now: i64) -> Old needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded("${folder(home)}/${name_of(path)}", MOST * 2) catch { std.sys.IoError { .. } => return none() }
+    parse(std.bytes.Bytes.into_vec(move raw), now)
+}
+
+pub fn Old.kids(o: Old, k: u64) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    let at = k + 1
+    while at < o.end(k) {
+        out.insert(o.name(at), at)
+        at = o.end(at)
+    }
+    out
+}
+
+fn Old.walk(o: Old, path: str) -> (Vec<u64>, bool) {
+    let steps: Vec<u64> = []
+    let k: u64 = 0
+    while k < o.rows {
+        let root = o.name(k)
+        if root == path || hemorrhage.procs.within(root, path) {
+            steps.push(k)
+            let rest = if path.len() > root.len() { path[root.len()..path.len()].clone() } else { "" }
+            for part in rest.split("/") {
+                if part.is_empty() { continue }
+                let here = steps[steps.len() - 1]
+                let at = here + 1
+                let hit = NOWHERE
+                while at < o.end(here) && hit == NOWHERE {
+                    if o.small(at, 12) == part.len() && o.name(at) == part { hit = at }
+                    at = o.end(at)
+                }
+                if hit == NOWHERE { return (steps, false) }
+                steps.push(hit)
+            }
+            return (steps, true)
+        }
+        k = o.end(k)
+    }
+    (steps, false)
+}
+
+pub fn Old.at(o: Old, path: str) -> Option<u64> {
+    let (steps, whole) = o.walk(path)
+    if whole { .Some(steps[steps.len() - 1]) } else { .None }
+}
+
+pub fn Old.opens(o: Old, k: u64) -> bool { o.bits(k) & (hemorrhage.tree.SPOILED | hemorrhage.tree.CUT) == 0 }
+
+pub fn Old.fits(o: Old, k: u64, ino: u64, stamp: i64, fold: bool) -> bool {
+    let bits = o.bits(k)
+    let age = o.now - o.small(k, 48).to_i64()
+    let refused = hemorrhage.tree.MOUNT | hemorrhage.tree.UNREAD | hemorrhage.tree.SKIPPED | hemorrhage.tree.INSIDE | hemorrhage.tree.SPOILED
+    ino != 0 && stamp != 0 && o.big(k, 32) == ino && std.bytes.load_i64_le(o.raw, HEAD + k * ROW + 40) == stamp && bits & refused == 0 && (bits & hemorrhage.tree.FOLD != 0) == fold && age >= 0 && age <= KEEP
+}
+
+pub fn Old.graft(o: Old, k: u64, parent: u64, base: u64, mut p: hemorrhage.tree.Part) {
+    let end = o.end(k)
+    for j in k..end {
+        let files = o.small(j, 24)
+        let bytes = o.big(j, 16)
+        let up = o.small(j, 4)
+        p.recs.push(hemorrhage.tree.Rec { id: base + j - k, parent: if j == k { parent } else { base + up - k }, name: if up == 4294967295 { "" } else { o.name(j) }, bytes, files, bits: o.bits(j), ino: o.big(j, 32), stamp: std.bytes.load_i64_le(o.raw, HEAD + j * ROW + 40), at: o.small(j, 48).to_i64() })
+        p.seen += files
+        p.reused += bytes
+    }
+    for i in o.small(k, 52)..o.small(end, 52) {
+        let at = o.piece(i)
+        let dir = std.bytes.load_u32_le(o.raw, at + 20).to_u64()
+        p.ties.push(hemorrhage.tree.Tie { dir: base + (dir & 2147483647) - k, id: std.bytes.load_u64_le(o.raw, at), dev: std.bytes.load_u32_le(o.raw, at + 16), link: dir > 2147483647, bytes: std.bytes.load_u64_le(o.raw, at + 8) })
+    }
+    for i in o.small(k, 56)..o.small(end, 56) {
+        let at = o.piece(o.ties + i)
+        p.large.push(hemorrhage.tree.Large { dir: base + std.bytes.load_u32_le(o.raw, at + 8).to_u64() - k, name: o.word(std.bytes.load_u32_le(o.raw, at + 12).to_u64(), std.bytes.load_u32_le(o.raw, at + 16).to_u64()), bytes: std.bytes.load_u64_le(o.raw, at) })
+    }
+}
+
+pub fn Old.is_current(o: Old, roots: Vec<str>) -> bool {
+    let age = o.now - o.counted()
+    if o.rows == 0 || o.counted() == 0 || age < 0 || age > KEEP { return false }
+    let k: u64 = 0
+    let n: u64 = 0
+    while k < o.rows {
+        if n >= roots.len() || o.name(k) != roots[n] { return false }
+        n += 1
+        k = o.end(k)
+    }
+    n == roots.len()
+}
+
+pub fn Old.whole(o: Old) -> hemorrhage.tree.Tree {
+    let p = hemorrhage.tree.Part { recs: [], large: [], ties: [], seen: 0 }
+    let roots: Vec<(str, u64)> = []
+    let k: u64 = 0
+    while k < o.rows {
+        roots.push((o.name(k), k + 1))
+        o.graft(k, 0, k + 1, mut p)
+        k = o.end(k)
+    }
+    hemorrhage.tree.build(roots, o.rows + 1, [move p])
+}
+
+fn is_cut(t: hemorrhage.tree.Tree, id: u64, heavy: Vec<bool>) -> bool {
+    let refused = hemorrhage.tree.MOUNT | hemorrhage.tree.UNREAD | hemorrhage.tree.SKIPPED | hemorrhage.tree.INSIDE
+    t.parent[id] > 0 && t.first[id + 1] > t.first[id] && t.files[id] < 100 && t.bytes[id] < 10485760 && !heavy[id] && t.bits[id] & refused == 0
+}
+
+fn place(where_at: Vec<u64>, rows: u64) -> (Vec<u64>, Vec<u64>) {
+    let first: Vec<u64> = std.Vec.filled(rows + 1, 0u64)
+    for w in where_at { first[w + 1] += 1 }
+    for i in 0..rows { first[i + 1] += first[i] }
+    let at = first.clone()
+    let slot: Vec<u64> = std.Vec.filled(where_at.len(), 0u64)
+    for i in 0..where_at.len() {
+        slot[at[where_at[i]]] = i
+        at[where_at[i]] += 1
+    }
+    (move first, move slot)
+}
+
+pub fn pack(t: hemorrhage.tree.Tree, now: i64) -> std.bytes.Bytes {
+    let n = t.parent.len()
+    let bytes = t.own.clone()
+    let files = t.files.clone()
+    let oldest = t.at.clone()
+    let heavy: Vec<bool> = std.Vec.filled(n, false)
+    for x in t.large { heavy[x.dir] = true }
+    let id = n
+    while id > 1 {
+        id -= 1
+        let up = t.parent[id]
+        if up > 0 {
+            bytes[up] += bytes[id]
+            oldest[up] = std.num.min(oldest[up], oldest[id])
+            if heavy[id] { heavy[up] = true }
+        }
+    }
+    let spot: Vec<u64> = std.Vec.filled(n, NOWHERE)
+    let order: Vec<u64> = []
+    let todo: Vec<u64> = []
+    for i in 0..t.roots.len() { todo.push(t.roots[t.roots.len() - 1 - i].1) }
+    while todo.len() > 0 {
+        let at = todo.pop() ?? 0
+        spot[at] = order.len()
+        order.push(at)
+        if !is_cut(t, at, heavy) { for k in t.first[at]..t.first[at + 1] { todo.push(t.kids[k]) } }
+    }
+    let rows = order.len()
+    for i in 1..n { if spot[i] == NOWHERE { spot[i] = spot[t.parent[i]] } }
+    let end: Vec<u64> = std.Vec.filled(rows, 0u64)
+    let k = rows
+    while k > 0 {
+        k -= 1
+        end[k] = std.num.max(end[k], k + 1)
+        let up = t.parent[order[k]]
+        if up > 0 { end[spot[up]] = std.num.max(end[spot[up]], end[k]) }
+    }
+    let kept: Vec<u64> = []
+    let homes: Vec<u64> = []
+    for i in 0..t.ties.len() {
+        let x = t.ties[i]
+        if i > 0 && t.ties[i - 1].id == x.id && t.ties[i - 1].dev == x.dev && t.ties[i - 1].link == x.link && spot[t.ties[i - 1].dir] == spot[x.dir] { continue }
+        kept.push(i)
+        homes.push(spot[x.dir])
+    }
+    let (tie_first, tie_slot) = place(homes, rows)
+    let where_large: Vec<u64> = []
+    for x in t.large { where_large.push(spot[x.dir]) }
+    let (large_first, large_slot) = place(where_large, rows)
+    let text: u64 = 0
+    for i in order { text += if t.parent[i] == 0 { t.path(i).len() } else { t.name[i].len() } }
+    for x in t.large { text += x.name.len() }
+    let words = std.bytes.Bytes.with_capacity(text)
+    let body = std.bytes.Bytes.with_capacity(HEAD + (rows + 1) * ROW + (kept.len() + t.large.len()) * PIECE + text)
+    body.push_u64_le(MAGIC)
+    body.push_u32_le(rows.to_u32())
+    body.push_u32_le(kept.len().to_u32())
+    body.push_u32_le(t.large.len().to_u32())
+    body.push_u32_le(text.to_u32())
+    body.push_u64_le(std.num.max(now, 0).to_u64())
+    for r in 0..rows {
+        let i = order[r]
+        let up = t.parent[i]
+        let name = if up == 0 { t.path(i) } else { t.name[i].clone() }
+        let cut = is_cut(t, i, heavy)
+        let own_files = t.files[i]
+        if !cut { for c in t.first[i]..t.first[i + 1] { own_files -= std.num.min(own_files, files[t.kids[c]]) } }
+        body.push_u32_le(end[r].to_u32())
+        body.push_u32_le(if up == 0 { 4294967295u32 } else { spot[up].to_u32() })
+        body.push_u32_le(words.len().to_u32())
+        body.push_u32_le(name.len().to_u32())
+        body.push_u64_le(if cut { bytes[i] } else { t.own[i] })
+        body.push_u32_le(own_files.to_u32())
+        body.push_u32_le((t.bits[i] | (if cut { hemorrhage.tree.CUT } else { 0 })).to_u32())
+        body.push_u64_le(t.ino[i])
+        body.push_u64_le(std.num.max(t.stamp[i], 0).to_u64())
+        body.push_u32_le(std.num.max(oldest[i], 0).to_u32())
+        body.push_u32_le(tie_first[r].to_u32())
+        body.push_u32_le(large_first[r].to_u32())
+        body.push_u32_le(0)
+        words.push_str(name)
+    }
+    for v in [0u64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, kept.len(), t.large.len(), 0] { body.push_u32_le(v.to_u32()) }
+    for s in tie_slot {
+        let x = t.ties[kept[s]]
+        body.push_u64_le(x.id)
+        body.push_u64_le(x.bytes)
+        body.push_u32_le(x.dev)
+        body.push_u32_le((spot[x.dir] | (if x.link { 2147483648u64 } else { 0 })).to_u32())
+    }
+    for s in large_slot {
+        body.push_u64_le(t.large[s].bytes)
+        body.push_u32_le(spot[t.large[s].dir].to_u32())
+        body.push_u32_le(words.len().to_u32())
+        body.push_u32_le(t.large[s].name.len().to_u32())
+        body.push_u32_le(0)
+        words.push_str(t.large[s].name)
+    }
+    body.push_bytes(words.view_of())
+    body
+}
+
+fn tidy(home: str, now: i64) needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    let all: Vec<(i64, u64, str)> = []
+    for e in hemorrhage.kit.list(folder(home)) {
+        if e.name != "overview" && !e.name.starts_with("folder-") { continue }
+        let path = "${folder(home)}/${e.name}"
+        if hemorrhage.kit.stat(path) is .Some(st) { if st.kind == std.sys.FileKind.File { all.push((st.modified.ns / 1000000000, st.len, path)) } }
+    }
+    all.sort_by { a, b => b.0.cmp(a.0) }
+    let sum: u64 = 0
+    for i in 0..all.len() {
+        if !all[i].2.ends_with("/overview") { sum += all[i].1 }
+        if now - all[i].0 > KEEP || (!all[i].2.ends_with("/overview") && (i >= FILES || sum > MOST)) { let _ = hemorrhage.kit.delete_file(all[i].2) }
+    }
+}
+
+pub fn keep(home: str, path: str, t: hemorrhage.tree.Tree, now: i64) needs { hemorrhage.mac.Sys, std.sys.Fs } {
+    if t.parent.len() < 2 || t.parent.len() > 2000000000 { return }
+    if !path.is_empty() && t.files[1] < 100 && t.bytes[1] < 10485760 { return }
+    try {
+        std.sys.Fs.make_dir_all(folder(home))?
+        std.sys.Fs.write_atomic("${folder(home)}/${name_of(path)}", pack(t, now).view_of())?
+        tidy(home, now)
+    } catch { std.sys.IoError { .. } => () }
+}
+
+pub fn ago(seconds: i64) -> str {
+    if seconds < 3600 { "${seconds / 60}m ago" } else if seconds < 86400 { "${seconds / 3600}h ago" } else { "${seconds / 86400}d ago" }
+}
+
+fn wipe(mut raw: Vec<u8>, at: u64, n: u64) { for i in at..at + n { raw[i] = 0 } }
+
+pub fn Old.spoil(mut o: Old, gone: Vec<str>) -> bool {
+    let hit = false
+    for path in gone {
+        let (steps, whole) = o.walk(path)
+        let shut: Vec<u64> = if whole { [steps[steps.len() - 1]] } else { [] }
+        if path == "/" {
+            let k: u64 = 0
+            while k < o.rows {
+                shut.push(k)
+                k = o.end(k)
+            }
+        }
+        if steps.len() == 0 && shut.len() == 0 { continue }
+        hit = true
+        for k in steps { wipe(mut o.raw, HEAD + k * ROW + 40, 8) }
+        for k in shut {
+            let at = HEAD + k * ROW + 28
+            o.raw[at] = (o.raw[at].to_u64() | hemorrhage.tree.SPOILED).to_u8()
+        }
+    }
+    if hit { wipe(mut o.raw, 24, 8) }
+    hit
+}
+
+pub fn forget(home: str, gone: Vec<str>) needs { std.sys.Fs } {
+    if gone.len() == 0 { return }
+    let real = std.sys.Fs.resolve(home) catch { std.sys.IoError { .. } => home.clone() }
+    let all = gone.clone()
+    if real != home { for x in gone { if x.starts_with("$home/") { all.push("$real${x[home.len()..x.len()]}") } } }
+    for e in hemorrhage.kit.list(folder(home)) {
+        if e.name != "overview" && !e.name.starts_with("folder-") { continue }
+        let path = "${folder(home)}/${e.name}"
+        let raw = std.sys.Fs.read_regular_bounded(path, MOST * 2) catch { std.sys.IoError { .. } => continue }
+        let o = parse(std.bytes.Bytes.into_vec(move raw), 0)
+        if o.rows > 0 && o.spoil(all) { std.sys.Fs.write_atomic(path, o.raw.view_of()) catch { std.sys.IoError { .. } => () } }
+    }
+}

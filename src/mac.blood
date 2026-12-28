@@ -99,6 +99,15 @@ pub fn ident_at(path: str) -> Option<Ident> needs { Sys } {
     id
 }
 
+pub fn mark_at(path: str) -> (u64, i64) needs { Sys } {
+    let fd = open_dir(path)
+    if fd < 0 { return (0, 0) }
+    let st = RawStat { words: [0; 18] }
+    let ok = Sys.fstat(fd, mut st) == 0
+    let _ = Sys.close(fd)
+    if ok { (st.words[1].to_u64(), st.words[6] * 1000000000 + st.words[7]) } else { (0, 0) }
+}
+
 pub fn is_remote(path: str) -> bool needs { Sys } {
     let st = RawStat { words: [0; 18] }
     if Sys.lstat(std.bytes.of_str(c_path(path)), mut st) != 0 { return true }

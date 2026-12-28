@@ -527,6 +527,127 @@ def analyzes():
     shutil.rmtree(root)
 
 
+def saved_counts():
+    root, home = home_of()
+    work = f"{home}/Work"
+    saved = f"{home}/{LOGS}/counts"
+
+    def look(path=work):
+        d = json.loads(call(home, "analyze", path, "--json").stdout)
+        return {e["name"]: e["size"] for e in d["entries"]} | {"": d["total_size"], "files": d["total_files"]}
+
+    def grow(path, size):
+        with open(path, "ab") as f:
+            f.write(os.urandom(size))
+
+    put(f"{work}/a/deep/x.bin", 8_192_000)
+    put(f"{work}/b/y.bin", 4_096_000)
+    put(f"{work}/tiny/in/z.bin", 4096)
+    put(f"{work}/top.bin", 4096)
+    one = look()
+    files = os.listdir(saved)
+    check("a count is saved", len(files) == 1 and files[0].startswith("folder-"), files)
+    check("a second look gives the same numbers", look() == one)
+    grow(f"{work}/a/deep/x.bin", 4_096_000)
+    grow(f"{work}/top.bin", 4096)
+    two = look()
+    check("an unchanged folder is reused, the open one is read again", two["a"] == one["a"] and two["top.bin"] == 8192 and two[""] == one[""] + 4096, (one, two))
+    put(f"{work}/a/new.bin", 4096)
+    put(f"{work}/fresh/f.bin", 4096)
+    three = look()
+    check("new files and folders are counted", three["a"] == one["a"] + 4096 and three["fresh"] == 4096 and three["files"] == one["files"] + 2, three)
+    s = Screen(home, "analyze", work)
+    s.until("path ")
+    s.send("r")
+    time.sleep(0.8)
+    s.send("q")
+    s.finish()
+    four = look()
+    check("r counts everything again", four["a"] == one["a"] + 4096 + 4_096_000, four)
+    s = Screen(home, "analyze", work)
+    s.until("path ")
+    s.send("/tiny\r")
+    time.sleep(0.3)
+    s.send("\r")
+    check("a small folder still opens", s.until("in/"), s.last())
+    s.send("q")
+    s.finish()
+    s = Screen(home, "analyze", f"{work}/a")
+    s.until("path ")
+    s.send("/deep\r")
+    time.sleep(0.3)
+    s.send("\x7f")
+    s.until("esc cancel")
+    s.send("\r")
+    s.until("to the Trash")
+    s.send("q")
+    s.finish()
+    five = look()
+    check("what went to the Trash is gone from the count", five["a"] == 4096 and not os.path.exists(f"{work}/a/deep"), five)
+    grow(f"{work}/b/y.bin", 4_096_000)
+    check("the old size is reused", look()["b"] == 4_096_000)
+    for name in os.listdir(saved):
+        with open(f"{saved}/{name}", "r+b") as f:
+            raw = bytearray(f.read())
+            for k in range(int.from_bytes(raw[8:12], "little")):
+                at = 32 + k * 64 + 48
+                raw[at:at + 4] = (int(time.time()) - 8 * 86400).to_bytes(4, "little")
+            f.seek(0)
+            f.write(raw)
+    check("a count older than a week isn't used", look()["b"] == 8_192_000)
+    for junk in (b"", b"junk", os.urandom(5000)):
+        for name in os.listdir(saved):
+            with open(f"{saved}/{name}", "wb") as f:
+                f.write(junk)
+        check("a damaged file is ignored", look() == look() and look()["b"] == 8_192_000)
+    small = f"{home}/Small"
+    put(f"{small}/a/b.txt", 10)
+    before = sorted(os.listdir(saved))
+    look(small)
+    check("small folders aren't saved", sorted(os.listdir(saved)) == before)
+    shutil.rmtree(root)
+
+
+def saved_overview():
+    root, home = home_of()
+
+    def look():
+        r = call(home, "analyze", "--json")
+        return {e["name"]: e["size"] for e in json.loads(r.stdout)["entries"]}
+
+    put(f"{home}/Library/Caches/com.example.big/x.bin", 20_480_000)
+    put(f"{home}/Work/y.bin", 20_480_000)
+    os.utime(f"{home}/Library/Caches/com.example.big/x.bin", (1, 1))
+    one = look()
+    put(f"{home}/Work/z.bin", 8_192_000)
+    two = look()
+    check("the overview opens with saved sizes", two["home"] == one["home"], (one, two))
+    s = Screen(home, "analyze")
+    s.until("path ")
+    for _ in range(9):
+        if re.search(r"➤[^\n]*\bhome\b", s.last()):
+            break
+        s.send("\x1b[B")
+        time.sleep(0.2)
+    s.send("\r")
+    check("opening a changed folder reads it again", s.until("Work/") and "28.7MB" in s.last(), s.last())
+    s.send("q")
+    s.finish()
+    r = call(home, "clean", "--dry-run")
+    check("a preview keeps the saved sizes", r.returncode == 0 and look()["home"] == one["home"])
+    s = Screen(home, "clean")
+    s.until("enter")
+    s.send("\r")
+    s.until("esc cancel", 5)
+    s.send("\r")
+    s.finish()
+    three = look()
+    check("cleaning makes the next overview count again", not os.path.exists(f"{home}/Library/Caches/com.example.big/x.bin") and three["home"] == one["home"] + 8_192_000 and three["user library"] < one["user library"], (one, three, s.last()))
+    r = call(home, "remove", "--dry-run")
+    check("remove takes the saved counts too", "saved counts" in r.stdout, r.stdout)
+    shutil.rmtree(root)
+
+
 def statuses():
     root, home = home_of()
     r = call(home, "status", "--json")
@@ -1116,7 +1237,7 @@ def notices():
     shutil.rmtree(root)
 
 
-GROUPS = [repeats, macos_files, menus, installers, histories, completions, updates, notices, uninstalls, analyzes, statuses, late_starts, second_thoughts, purged_folders, stopping, one_password, from_the_menu]
+GROUPS = [repeats, macos_files, menus, installers, histories, completions, updates, notices, uninstalls, analyzes, saved_counts, saved_overview, statuses, late_starts, second_thoughts, purged_folders, stopping, one_password, from_the_menu]
 if len(sys.argv) > 2 and os.environ.get("GROUP"):
     GROUPS[int(os.environ["GROUP"])]()
     sys.exit(1 if failed else 0)

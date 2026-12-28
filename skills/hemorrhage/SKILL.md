@@ -63,6 +63,7 @@ Sizes are in bytes, except `size_kb` in `history` and sizes that already have a 
 `analyze`:
 
 - `scan_status`: `partial` or `unavailable` means some of it couldn't be read, so the real size can be bigger
+- Sizes can be up to 7 days old: folders that look unchanged are reused from the last count. In the app, `r` counts again
 - `insight`: already counted in another entry. Use `total_size` instead of adding entries up
 
 `clean --json` leaves out two things: apps that were skipped because they're open, and caches that fill up again within a day. `hemorrhage clean --dry-run </dev/null` names the apps, and `--all` adds the caches.

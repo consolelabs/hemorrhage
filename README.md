@@ -194,7 +194,7 @@ With your password it only runs Apple's own tools, one step at a time, and only 
 |---|---|
 | `~/.config/hemorrhage/whitelist` | Paths that `clean` and `purge` never touch, one per line |
 | `~/.config/hemorrhage/purge_paths` | Folders that `purge` looks in. `hem purge --paths` opens it in your editor |
-| `~/Library/Application Support/hemorrhage` | A log of everything removed |
+| `~/Library/Application Support/hemorrhage` | A log of everything removed, and the folder sizes `analyze` saved |
 | `--still` or `HEMORRHAGE_STILL=1` | Turns the animation off |
 | `NO_COLOR` | Turns colour off |
 | `HEMORRHAGE_NO_UPDATE_CHECK=1` | Stops the menu from looking for a new version |
@@ -250,14 +250,14 @@ Different on purpose:
 - **Skipped apps are named:** caches of an open app are left alone, and `clean` tells you which app to quit.
 - **Background services of deleted apps** are kept more often: if any installed app shares the first two parts of the name, the service stays.
 - **`clean` shows a list first:** what Mole would delete starts ticked, and you can untick it.
-- **`analyze` scans once** and keeps the result in memory, so moving between folders is instant. Files that share space count once.
+- **`analyze` counts shared files once**, also when a folder is reused from an earlier count.
 - **`uninstall` is stricter** with names shared by many apps, such as "Google" or "Notes".
 - **`clean` stops** if the terminal can't write to `~/Library/Caches` and `~/Library/Logs`.
 - **No time limit on the search:** Mole gives up on a folder after a few seconds, so on a big disk it can miss things that hemorrhage lists.
 - **Mole's default keep list** counts too, unless you have a Mole `whitelist`.
 - **`installer` skips files that are only in iCloud** and not on this Mac. Deleting them would free nothing here, and looking inside a ZIP would download it.
 
-Same as Mole, and good to know: `clean` empties the Trash, and removes a Flutter project's `build` folder whatever its age. `installer` also looks in the Downloads folder of iCloud Drive and in Mail's downloads. A file deleted from iCloud Drive is gone from your other devices too.
+Same as Mole, and good to know: `clean` empties the Trash, and removes a Flutter project's `build` folder whatever its age. `analyze` reuses the sizes of folders that look unchanged for up to 7 days, and <kbd>r</kbd> counts again. `installer` also looks in the Downloads folder of iCloud Drive and in Mail's downloads. A file deleted from iCloud Drive is gone from your other devices too.
 
 Left out:
 
