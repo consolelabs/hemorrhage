@@ -52,12 +52,18 @@ def installers():
     zipped(f"{d}/app.zip", "readme", "Cool.app/Contents/Info.plist")
     zipped(f"{d}/late.zip", *[f"f{i}" for i in range(50)], "Cool.app/x")
     put(f"{home}/Library/Caches/Homebrew/downloads/{'a' * 64}--wget--1.0.dmg", 1000)
-    put(f"{home}/Library/Mobile Documents/com~apple~CloudDocs/Downloads/x.dmg", 1000)
+    cloud = f"{home}/Library/Mobile Documents/com~apple~CloudDocs"
+    mail = f"{home}/Library/Containers/com.apple.mail/Data/Library/Mail Downloads"
+    for n in ("Downloads/cloud.dmg", "Downloads/sub/cloud.pkg", "Downloads/Surge-5.dmg", "Downloads/notes.txt", "Downloads/a/b/deep.dmg", "Documents/mine.dmg", "other.dmg"):
+        put(f"{cloud}/{n}", 1000)
+    for n in ("AAAA/mail.dmg", "direct.pkg", "AAAA/letter.pdf", "AAAA/b/deep.dmg", "../other.dmg"):
+        put(os.path.normpath(f"{mail}/{n}"), 1000)
+    others = {f"~/Library/Mobile Documents/com~apple~CloudDocs/Downloads/{n}" for n in ("cloud.dmg", "sub/cloud.pkg")} | {f"~/Library/Containers/com.apple.mail/Data/Library/Mail Downloads/{n}" for n in ("AAAA/mail.dmg", "direct.pkg")}
     before = snapshot(root)
     r = call(home, "installer")
     seen = {l.split("  ")[-1].strip() for l in r.stdout.split("\n")[:-2]}
     seen = {s for s in seen if not s.startswith("/Users/Shared")}
-    check("installer finds exactly the installers", seen == {f"~/Downloads/{w}" for w in want} | {f"~/Library/Caches/Homebrew/downloads/{'a' * 64}--wget--1.0.dmg"}, sorted(seen))
+    check("installer finds exactly the installers", seen == {f"~/Downloads/{w}" for w in want} | others | {f"~/Library/Caches/Homebrew/downloads/{'a' * 64}--wget--1.0.dmg"}, sorted(seen))
     check("installer without a terminal deletes nothing", r.returncode == 0 and snapshot(root) == before)
     s = Screen(home, "installer")
     s.until("path ")
@@ -95,6 +101,18 @@ def installers():
     check("installer removes only the ticked file, not the changed one", code == 1 and gone == {"home/Downloads/tool.pkg"} and "changed since the scan" in s.all, (code, gone, s.last()[-400:]))
     h = json.loads(call(home, "history", "--json").stdout)
     check("history has the installer files", [x["path"] for x in h["deletions"] if x["status"] == "ok"] == [f"{d}/tool.pkg"] and h["sessions"][0]["actions"]["removed"] == 1, h)
+    before = snapshot(root)
+    s = Screen(home, "installer")
+    s.until("path ")
+    s.send("/cloud.dmg\r")
+    s.send(" ")
+    s.send("/mail.dmg\r")
+    s.send(" \r")
+    s.until("esc cancel")
+    s.send("\r")
+    code = s.finish()
+    gone = {os.path.relpath(p, "home") for p in set(before) - set(snapshot(root)) if not p.startswith(f"home/{LOGS}")}
+    check("installer removes ticked files from iCloud and Mail, nothing else there", code == 0 and gone == {os.path.relpath(f"{cloud}/Downloads/cloud.dmg", home), os.path.relpath(f"{mail}/AAAA/mail.dmg", home)}, (code, gone, s.last()[-400:]))
     shutil.rmtree(root)
 
 

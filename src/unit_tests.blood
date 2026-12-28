@@ -312,6 +312,20 @@ test "private folders are never offered" {
     assert !hemorrhage.guard.is_private("/Users/a/dev/app/node_modules")
 }
 
+test "installer reaches only the download folders of iCloud and Mail" {
+    let n = hemorrhage.shield.names()
+    let h = "/Users/a"
+    let cloud = "$h/Library/Mobile Documents/com~apple~CloudDocs"
+    let mail = "$h/Library/Containers/com.apple.mail/Data/Library"
+    for p in ["$cloud/Downloads/x.dmg", "$cloud/Downloads/sub/x.pkg", "$mail/Mail Downloads/AAAA/x.dmg"] {
+        assert n.protects(h, p)
+        assert !hemorrhage.installer.is_off_limits(n, h, p)
+    }
+    for p in ["$cloud/Documents/x.dmg", "$cloud/x.dmg", "$cloud/Downloads", "$cloud/Downloads/../x.dmg", "$cloud/Downloads/Surge-5.dmg", "$mail/x.dmg", "$mail/Mail Downloads", "$mail/Mail Downloads/../x.dmg", "$h/Library/Mobile Documents/x.dmg"] {
+        assert hemorrhage.installer.is_off_limits(n, h, p)
+    }
+}
+
 test "status numbers" {
     assert hemorrhage.vitals.fixed(45.26, 1) == "45.3"
     assert hemorrhage.vitals.fixed(7.0, 0) == "7"

@@ -2,6 +2,17 @@ namespace hemorrhage.installer
 
 pub struct File { path: str, name: str, label: str, size: u64, dev: u64, inode: u64, changed: i64, links: u64 }
 
+fn icloud(home: str) -> str { "$home/Library/Mobile Documents/com~apple~CloudDocs/Downloads" }
+
+fn mail(home: str) -> str { "$home/Library/Containers/com.apple.mail/Data/Library/Mail Downloads" }
+
+pub fn is_off_limits(names: hemorrhage.shield.Names, home: str, path: str) -> bool {
+    for root in [icloud(home), mail(home)] {
+        if path.starts_with("$root/") { return names.protects(home, "$home/Downloads/${path[root.len() + 1..path.len()]}") }
+    }
+    names.protects(home, path)
+}
+
 fn places(home: str) -> Vec<(str, str)> {
     [
         ("$home/Downloads", "Downloads"),
@@ -12,6 +23,8 @@ fn places(home: str) -> Vec<(str, str)> {
         ("/Users/Shared", "Shared"),
         ("/Users/Shared/Downloads", "Shared"),
         ("$home/Library/Caches/Homebrew", "Homebrew"),
+        (icloud(home), "iCloud"),
+        (mail(home), "Mail"),
         ("$home/Library/Application Support/Telegram Desktop", "Telegram"),
         ("$home/Downloads/Telegram Desktop", "Downloads"),
     ]
@@ -78,17 +91,17 @@ pub fn shown_name(name: str, label: str) -> str {
     name[66..name.len()].clone()
 }
 
-fn look(home: str, names: hemorrhage.shield.Names, dir: str, label: str, deep: u64, mut out: Vec<File>, mut seen: std.Set<str>) needs { std.sys.Fs } {
+fn look(home: str, names: hemorrhage.shield.Names, dir: str, label: str, deep: u64, mut out: Vec<File>, mut seen: std.Set<str>) needs { hemorrhage.mac.Sys, std.sys.Fs } {
     for e in hemorrhage.kit.list(dir) {
         let path = "$dir/${e.name}"
         if e.kind == std.sys.FileKind.Dir {
-            if deep > 1 { look(home, names, path, label, deep - 1, mut out, mut seen) }
+            if deep > 1 && !hemorrhage.mac.is_remote(path) { look(home, names, path, label, deep - 1, mut out, mut seen) }
             continue
         }
         if e.kind != std.sys.FileKind.File { continue }
         let zip = hemorrhage.pick.lower(e.name).ends_with(".zip")
         if !zip && !is_installer(e.name) { continue }
-        if seen.contains(path) || names.protects(home, path) { continue }
+        if seen.contains(path) || is_off_limits(names, home, path) || hemorrhage.mac.is_remote(path) { continue }
         if hemorrhage.kit.stat(path) is .Some(st) {
             if zip && !holds_installer(path, st.len) { continue }
             let _ = seen.insert(path.clone())
@@ -97,7 +110,7 @@ fn look(home: str, names: hemorrhage.shield.Names, dir: str, label: str, deep: u
     }
 }
 
-pub fn find(home: str) -> Vec<File> needs { std.sys.Fs } {
+pub fn find(home: str) -> Vec<File> needs { hemorrhage.mac.Sys, std.sys.Fs } {
     let out: Vec<File> = []
     let seen: std.Set<str> = std.Set.new()
     let names = hemorrhage.shield.names()
@@ -137,7 +150,7 @@ pub fn drop(c: hemorrhage.kit.Ctx, files: Vec<File>, dry: bool) -> u8 needs { he
     for f in files {
         let short = hemorrhage.view.short(c.home, f.path)
         let why = same(f)
-        if why.is_empty() && names.protects(c.home, f.path) { why = "it's protected" }
+        if why.is_empty() && is_off_limits(names, c.home, f.path) { why = "it's protected" }
         if why.is_empty() && !dry && (!hemorrhage.kit.delete_file(f.path) || hemorrhage.config.exists(f.path)) { why = "macOS refused" }
         if !why.is_empty() {
             log.row("FAILED", f.path, why)
@@ -176,7 +189,7 @@ pub fn perform(c: hemorrhage.kit.Ctx, dry: bool, mut t: hemorrhage.term.Term) ->
     .Done { code: drop(c, chosen, dry) }
 }
 
-pub fn print(c: hemorrhage.kit.Ctx) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+pub fn print(c: hemorrhage.kit.Ctx) -> u8 needs { hemorrhage.mac.Sys, std.sys.Stdio, std.sys.Fs } {
     let files = find(c.home)
     if files.len() == 0 {
         hemorrhage.kit.say("no installer files found.\n")

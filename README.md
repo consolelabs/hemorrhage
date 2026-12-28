@@ -246,8 +246,9 @@ Different on purpose:
 - **`clean` stops** if the terminal can't write to `~/Library/Caches` and `~/Library/Logs`.
 - **No time limit on the search:** Mole gives up on a folder after a few seconds, so on a big disk it can miss things that hemorrhage lists.
 - **Mole's default keep list** counts too, unless you have a Mole `whitelist`.
+- **`installer` skips files that are only in iCloud** and not on this Mac. Deleting them would free nothing here, and looking inside a ZIP would download it.
 
-Same as Mole, and good to know: `clean` empties the Trash, and removes a Flutter project's `build` folder whatever its age.
+Same as Mole, and good to know: `clean` empties the Trash, and removes a Flutter project's `build` folder whatever its age. `installer` also looks in the Downloads folder of iCloud Drive and in Mail's downloads. A file deleted from iCloud Drive is gone from your other devices too.
 
 Left out:
 
