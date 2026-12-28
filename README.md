@@ -215,24 +215,27 @@ When you open the menu, hemorrhage looks for a new version in the background, at
 
 ## Speed
 
-Previews and lists only, on one M4 Pro Mac, 28 December 2026, against Mole 1.78.0. Both tools could reuse the results they had saved:
+Seconds until the work is really done: the files are gone from the disk, or the full answer is out. One M4 Pro Mac, 28 December 2026, against Mole 1.78.0:
 
-| | Hemorrhage | Mole |
-|---|--:|--:|
-| `clean` | **2.5 s** | 20.2 s |
-| `uninstall` | **0.77 s** | 2.86 s |
-| `analyze`, 1.17 million files | **0.035 s** | 1.78 s |
-| `status` | 0.35 s | 0.35 s |
-| `purge` | **1.5 s** | 13.7 s |
-| `installer` | **0.009 s** | 1.6 s |
+| | What it did | Hemorrhage | Mole |
+|---|---|--:|--:|
+| `clean` | deleted 12,240 files | **1.22 s** | 10.4 s |
+| `purge` | deleted 30 small projects, 64,020 files | **2.01 s** | 24.8 s |
+| `purge` | deleted 3 big projects, 90,003 files | **2.77 s** | 10.5 s |
+| `uninstall` | deleted an app and its leftovers, 682 files | **1.35 s** | 5.43 s |
+| `installer` | deleted 6 files | **0.021 s** | 1.25 s |
+| `analyze` | measured 120,000 files | **0.11 s** | 0.19 s |
+| `status` | took one reading | 0.31 s | 0.37 s |
 
-Each number is the middle of 2 to 40 runs. Without saved results, `analyze` takes 3.75 s and Mole 4.81 s. Every run, and how it was measured, is in `bench/mole-1.78.0.txt`.
+`status` is a tie. So is `analyze` on a folder too big for macOS to keep in memory. Both tools worked on the same made-up files with the same rules, and nothing was saved from before. Every run, and what was changed to keep it equal, is in `bench/mole-1.78.0.txt`.
 
-`clean` was timed without the 6,639 folders that test browsers had left on this Mac. Mole starts a program for each one, so with them it takes 237 s and Hemorrhage 3.2 s. Only Macs that run browser tests have such folders.
+Run it yourself on a Mac with Apple silicon:
 
-Both ran without a keyboard. In that mode, Mole 1.78.0 checks every project folder for `purge` but lists only the ones that have been quiet for a week.
+```sh
+bench/run.py
+```
 
-Run it yourself with `bench/compare.sh`. It only uses preview modes. Set `MOLE` to choose a Mole build and `LIMIT` to change the time limit in seconds.
+It takes about 15 minutes and 10 GB of free space. It downloads both tools at fixed versions, checks them, and works on made-up files in a temporary folder. While a tool deletes, macOS blocks it from writing anywhere else, apart from its own temporary files. It needs Python 3, which comes with Apple's command line tools. `clean` and `uninstall` also need [Blood](https://blood-lang.org) 0.0.22. Name a command to time only that one, such as `bench/run.py installer`.
 
 ## More
 
