@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://hemorrhage.console.so"><img alt="Hemorrhage: see what your Mac can lose, then lose it" src="site/public/card.png" width="100%"></a>
+  <a href="https://hemorrhage.console.so"><img alt="Hemorrhage: see what your Mac can lose, then lose it" src="site/public/og.png" width="100%"></a>
 </p>
 
 <p align="center">
