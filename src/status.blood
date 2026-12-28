@@ -309,7 +309,7 @@ struct Cycle { p: hemorrhage.vitals.Probe, kind: hemorrhage.vitals.Pass, first: 
 
 fn cycle(limits: hemorrhage.vitals.Limits, proxy: str, extras: bool) -> Cycle needs { hemorrhage.board.Board, hemorrhage.procs.Kernel } { Cycle { p: hemorrhage.vitals.fresh(limits, proxy, extras), kind: .Fast, first: true, full_at: 0, process_at: 0, ended: 0 } }
 
-fn Cycle.step(mut c: Cycle, home: str) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+fn Cycle.step(mut c: Cycle, home: str) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     c.p.pass(home, c.kind)
     c.ended = std.perf.now_ns()
     if c.kind == hemorrhage.vitals.Pass.Full { c.full_at = c.ended }
@@ -326,7 +326,7 @@ fn Cycle.rest(mut c: Cycle, gap_ns: u64, stop: std.sync.Atomic<u64>) needs { hem
     c.kind = next_pass(std.perf.now_ns(), c.full_at, c.process_at)
 }
 
-fn feed(home: str, limits: hemorrhage.vitals.Limits, proxy: str, stop: std.sync.Atomic<u64>, shared: std.sync.Mutex<Vec<hemorrhage.vitals.Snap>>) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+fn feed(home: str, limits: hemorrhage.vitals.Limits, proxy: str, stop: std.sync.Atomic<u64>, shared: std.sync.Mutex<Vec<hemorrhage.vitals.Snap>>) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let c = cycle(limits, proxy, false)
     while stop.load(.Relaxed) == 0 {
         c.step(home)
@@ -436,7 +436,7 @@ pub fn dashboard(c: hemorrhage.kit.Ctx, limits: hemorrhage.vitals.Limits, proxy:
 
 fn encoded(s: hemorrhage.vitals.Snap) -> str { std.json.encode(s).replace("\"kind\":", "\"type\":") }
 
-pub fn print(c: hemorrhage.kit.Ctx, limits: hemorrhage.vitals.Limits, proxy: str) -> u8 needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn print(c: hemorrhage.kit.Ctx, limits: hemorrhage.vitals.Limits, proxy: str) -> u8 needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let p = hemorrhage.vitals.fresh(limits, proxy, true)
     p.pass(c.home, .Full)
     if !hemorrhage.vitals.has_core(p.snap) {
@@ -447,7 +447,7 @@ pub fn print(c: hemorrhage.kit.Ctx, limits: hemorrhage.vitals.Limits, proxy: str
     0
 }
 
-pub fn watch(c: hemorrhage.kit.Ctx, limits: hemorrhage.vitals.Limits, proxy: str, gap_ns: u64) -> u8 needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn watch(c: hemorrhage.kit.Ctx, limits: hemorrhage.vitals.Limits, proxy: str, gap_ns: u64) -> u8 needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let stop: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let loop_of = cycle(limits, proxy, true)
     loop {

@@ -296,7 +296,7 @@ fn free_with_purgeable(path: str) -> u64 needs { hemorrhage.plist.Objects } {
     std.num.max(n, 0).to_u64()
 }
 
-fn correct_disks(mut p: Probe) needs { hemorrhage.plist.Objects, std.sys.Process } {
+fn correct_disks(mut p: Probe, all: Vec<Said>) {
     for i in 0..p.snap.disks.len() {
         let d = p.snap.disks[i].clone()
         let base = base_disk(d.device)
@@ -309,10 +309,9 @@ fn correct_disks(mut p: Probe) needs { hemorrhage.plist.Objects, std.sys.Process
             }
         }
         if !known {
-            let got = hemorrhage.tool.run(["/usr/sbin/diskutil", "info", base.clone()], "/", 3)
             let smart = "unknown"
             let external = d.external
-            for l in got.out.split("\n") {
+            for l in heard(all, base).text.split("\n") {
                 let t = l.trim()
                 if t.starts_with("SMART Status:") {
                     let v = hemorrhage.pick.lower(t[13..t.len()].trim())
@@ -326,7 +325,7 @@ fn correct_disks(mut p: Probe) needs { hemorrhage.plist.Objects, std.sys.Process
         }
         if d.mount == "/" {
             let raw = d.total - std.num.min(d.used + d.purgeable, d.total)
-            let easy = free_with_purgeable("/")
+            let easy = heard(all, "free").bytes
             if easy > raw && easy <= d.total {
                 p.snap.disks[i].purgeable = easy - raw
                 p.snap.disks[i].used = d.total - easy
@@ -495,12 +494,11 @@ fn setting(text: str, key: str) -> str {
     ""
 }
 
-fn read_proxy(mut p: Probe) needs { std.sys.Process } {
+fn read_proxy(mut p: Probe, text: str) {
     if !p.proxy.is_empty() {
         p.snap.proxy = proxy_from(p.proxy)
         return
     }
-    let text = hemorrhage.tool.run(["/usr/sbin/scutil", "--proxy"], "/", 1).out
     for k in ["SOCKS", "HTTPS", "HTTP"] {
         if setting(text, "${k}Enable") != "1" { continue }
         let host = setting(text, "${k}Proxy")
@@ -581,14 +579,8 @@ fn under(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
 fn nth(v: std.json.Value, i: u64) -> std.json.Value { v.at(i) ?? .Null }
 fn first(v: std.json.Value, key: str) -> str { under(v, key).as_str() ?? "" }
 
-fn read_hardware(mut p: Probe) needs { std.sys.Process } {
-    let words: Vec<str> = ["/usr/sbin/system_profiler", "-json", "SPHardwareDataType", "SPDisplaysDataType", "SPPowerDataType"]
-    if p.extras { words.push("SPBluetoothDataType") }
-    let got = hemorrhage.tool.run(words, "/", 6)
-    let v = std.json.Value.parse_bytes(std.bytes.of_str(got.out)) catch { std.json.Bad { .. } => return }
-    let h = nth(under(v, "SPHardwareDataType"), 0)
-    p.snap.hardware.model = first(h, "machine_name")
-    if !first(h, "chip_type").is_empty() { p.snap.hardware.cpu_model = first(h, "chip_type") }
+fn read_screens(mut p: Probe, text: str) {
+    let v = std.json.Value.parse_bytes(std.bytes.of_str(text)) catch { std.json.Bad { .. } => return }
     let screens = under(v, "SPDisplaysDataType")
     let gpus: Vec<Gpu> = []
     for i in 0..screens.len() {
@@ -601,13 +593,20 @@ fn read_hardware(mut p: Probe) needs { std.sys.Process } {
     }
     p.snap.gpu = gpus
     let best: u64 = 0
-    let bits = got.out.split("@ ")
+    let bits = text.split("@ ")
     for i in 1..bits.len() {
         let hz = bits[i].find("Hz") ?? 99
         let n = std.text.parse_u64(bits[i][0..bits[i].find(".") ?? hz]) ?? 0
         if hz < 10 && n < 500 { best = std.num.max(best, n) }
     }
     if best > 0 { p.snap.hardware.refresh_rate = "${best}Hz" }
+}
+
+fn read_hardware(mut p: Probe, text: str) {
+    let v = std.json.Value.parse_bytes(std.bytes.of_str(text)) catch { std.json.Bad { .. } => return }
+    let h = nth(under(v, "SPHardwareDataType"), 0)
+    p.snap.hardware.model = first(h, "machine_name")
+    if !first(h, "chip_type").is_empty() { p.snap.hardware.cpu_model = first(h, "chip_type") }
     let power = under(v, "SPPowerDataType")
     for i in 0..power.len() {
         let state = first(under(nth(power, i), "sppower_battery_health_info"), "sppower_battery_health")
@@ -849,7 +848,54 @@ pub fn trash(home: str, mut bytes: u64) -> bool needs { std.sys.Fs } {
     true
 }
 
-pub fn Probe.pass(mut p: Probe, home: str, kind: Pass) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+struct Ask { key: str, words: Vec<str>, seconds: u64 }
+
+struct Said { key: str, text: str, bytes: u64, whole: bool }
+
+fn heard(all: Vec<Said>, key: str) -> Said {
+    for x in all { if x.key == key { return x.clone() } }
+    Said { key: key.clone(), text: "", bytes: 0, whole: false }
+}
+
+fn ask_all(p: Probe, home: str, full: bool, deep: bool) -> Vec<Said> needs { hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let all: Vec<Ask> = [Ask { key: "processes", words: ["/bin/ps", "-Aceo", "pid=,ppid=,state=,pcpu=,pmem=,rss=,comm="], seconds: 3 }]
+    if deep {
+        let words: Vec<str> = ["/usr/sbin/system_profiler", "-json", "SPHardwareDataType", "SPPowerDataType"]
+        if p.extras { words.push("SPBluetoothDataType") }
+        all.push(Ask { key: "screens", words: ["/usr/sbin/system_profiler", "-json", "SPDisplaysDataType"], seconds: 6 })
+        all.push(Ask { key: "hardware", words, seconds: 6 })
+    }
+    if full {
+        if p.proxy.is_empty() { all.push(Ask { key: "proxy", words: ["/usr/sbin/scutil", "--proxy"], seconds: 1 }) }
+        for d in p.snap.disks {
+            let base = base_disk(d.device)
+            let known = false
+            for s in p.smart { if s.0 == base { known = true } }
+            if !known { all.push(Ask { key: base.clone(), words: ["/usr/sbin/diskutil", "info", base], seconds: 3 }) }
+        }
+        all.push(Ask { key: "free", words: [], seconds: 0 })
+        if p.extras { all.push(Ask { key: "trash", words: [], seconds: 0 }) }
+    }
+    std.tasks.for_n_bounded(all.len(), all.len()) { i =>
+        let a = Said { key: all[i].key.clone(), text: "", bytes: 0, whole: true }
+        if a.key == "free" {
+            let pool = hemorrhage.plist.Objects.push()
+            a.bytes = free_with_purgeable("/")
+            hemorrhage.plist.Objects.pop(pool)
+        } else if a.key == "trash" {
+            let bytes: u64 = 0
+            a.whole = trash(home, mut bytes)
+            a.bytes = bytes
+        } else {
+            let got = hemorrhage.tool.run(all[i].words, "/", all[i].seconds)
+            a.whole = got.code == 0
+            a.text = got.out.clone()
+        }
+        a
+    }
+}
+
+pub fn Probe.pass(mut p: Probe, home: str, kind: Pass) needs { hemorrhage.board.Board, hemorrhage.mac.Sys, hemorrhage.procs.Kernel, hemorrhage.plist.Objects, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let pool = hemorrhage.plist.Objects.push()
     let full = kind == Pass.Full
     if full { p.ticks = [] }
@@ -861,25 +907,24 @@ pub fn Probe.pass(mut p: Probe, home: str, kind: Pass) needs { hemorrhage.board.
     let boot = hemorrhage.board.raw("kern.boottime", 16)
     if boot.len() >= 8 { p.snap.uptime_seconds = std.num.max(std.sys.Clock.wall().ns / 1000000000 - std.bytes.load_i64_le(boot, 0), 0).to_u64() }
     p.snap.uptime = lasting(p.snap.uptime_seconds)
-    if kind != Pass.Fast {
-        let got = hemorrhage.tool.run(["/bin/ps", "-Aceo", "pid=,ppid=,state=,pcpu=,pmem=,rss=,comm="], "/", 3)
-        if got.code == 0 { note_processes(mut p, parse_ps(got.out), std.perf.now_ns(), stamp()) } else { p.snap.process_stale = p.seen }
-    } else {
-        p.snap.process_stale = p.seen
-    }
+    let now = std.perf.now_ns()
+    let deep = full && (p.deep_at == 0 || now - p.deep_at > 600000000000)
+    let all = if kind == Pass.Fast { [] } else { ask_all(p, home, full, deep) }
+    let list = heard(all, "processes")
+    if list.whole { note_processes(mut p, parse_ps(list.text), now, stamp()) } else { p.snap.process_stale = p.seen }
     if full {
-        correct_disks(mut p)
-        read_proxy(mut p)
+        correct_disks(mut p, all)
+        read_proxy(mut p, heard(all, "proxy").text)
         read_power(mut p)
-        let now = std.perf.now_ns()
-        if p.deep_at == 0 || now - p.deep_at > 600000000000 {
-            read_hardware(mut p)
+        if deep {
+            read_screens(mut p, heard(all, "screens").text)
+            read_hardware(mut p, heard(all, "hardware").text)
             p.deep_at = now
         }
         if p.extras {
-            let bytes: u64 = 0
-            p.snap.trash_approx = !trash(home, mut bytes)
-            p.snap.trash_size = bytes
+            let bin = heard(all, "trash")
+            p.snap.trash_approx = !bin.whole
+            p.snap.trash_size = bin.bytes
         }
     }
     let (n, why) = score(p.snap)
