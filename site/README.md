@@ -35,7 +35,7 @@ The site is live at https://hemorrhage.console.so. `pnpm run deploy` builds it a
 - `src/dots/disk.ts`: the disk you can touch: spin, arm, blocks, and where they are on screen
 - `src/dots/drops.ts`: the falling blood
 - `src/dots/shaders.ts` and `scenes.ts`: the drawings. The disk is the same shader as in the CLI
-- `public/card.png`: the picture shown when the link is shared
+- `public/og.png`: the picture shown when the link is shared
 - `public/disk.png`: shown when the browser has no WebGL
 
 People who ask for reduced motion get still pictures, and everything still works.
