@@ -215,14 +215,18 @@ When you open the menu, hemorrhage looks for a new version in the background, at
 
 ## Speed
 
-Listing only, on one M4 Pro Mac, 27 December 2026:
+Previews and lists only, on one M4 Pro Mac, 28 December 2026, against Mole 1.78.0. Both tools could reuse the results they had saved:
 
 | | Hemorrhage | Mole |
 |---|--:|--:|
-| `clean --dry-run` | **4.1 s** | 224 s |
-| `purge --dry-run` | **1.4 s** | 13.1 s |
+| `clean` | **3.1 s** | 240 s |
+| `uninstall` | **0.77 s** | 2.86 s |
+| `analyze`, 1.17 million files | **0.035 s** | 1.78 s |
+| `status` | 0.35 s | 0.35 s |
+| `purge` | **1.5 s** | 13.7 s |
+| `installer` | **0.009 s** | 1.6 s |
 
-Each number is the middle of three runs. The two tools took turns on the same Mac, with little else running. Every run is in `bench/speed.txt`.
+Each number is the middle of 2 to 40 runs. Without saved results, `analyze` takes 3.75 s and Mole 4.81 s. Every run, and how it was measured, is in `bench/mole-1.78.0.txt`.
 
 Both ran without a keyboard. In that mode, Mole 1.78.0 checks every project folder for `purge` but lists only the ones that have been quiet for a week.
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react"
 import { calm } from "../dots/Scene"
 
-export function useStrike<T extends HTMLElement>(kind: "slam" | "press") {
+export function useStrike<T extends HTMLElement>(kind: "slam" | "press" | "pour") {
   const ref = useRef<T>(null)
   useEffect(() => {
     const el = ref.current!
