@@ -16,7 +16,7 @@
 
         src = pkgs.fetchurl {
           url = "https://github.com/consolelabs/hemorrhage/releases/download/v0.1.1/hemorrhage-macos-arm64.tar.gz";
-          hash = "sha256-l4md1m4y3b2us9cFngL/wT7p9ShQfkqfiHXGivnxE4Q=";
+          hash = "sha256-W59mfwzbu8Ra1PNZcwdRS3R7kUZsHsUcdblL0BCsU4A=";
         };
         sourceRoot = ".";
 
