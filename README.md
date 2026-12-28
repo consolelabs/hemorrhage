@@ -142,7 +142,7 @@ Run `hem` for the menu, or go straight to a command. The full name, `hemorrhage`
 | `hem history` | Shows what was removed |
 | `hem completion` | Completes commands with Tab |
 | `hem update` | Gets the newest version, the same way you installed it. A copy you built from source is rebuilt |
-| `hem remove` | Removes hemorrhage itself |
+| `hem remove` | Removes hemorrhage itself. Homebrew removes its own copy |
 | `hem --help` | Lists every option |
 
 </details>
@@ -206,6 +206,8 @@ When output goes to a file or another program, hemorrhage prints a plain list.
 ## Updates
 
 `hem update` does the whole update. With Homebrew, mise, Nix or MacPorts it runs that tool for you. Any other copy is downloaded from the GitHub release, checked against its checksum, started once, and only then put in place. If a step fails, the version you have stays.
+
+If hemorrhage is installed more than once, `hem update` updates the copy you run. It names the others and their versions.
 
 Version 0.1.0 can't do this yet. It only prints the command to run.
 

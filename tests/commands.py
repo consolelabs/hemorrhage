@@ -208,6 +208,7 @@ def completions():
     code = s.finish()
     globals()["BIN"] = here
     check("remove takes the program, the lines and the settings", code == 0 and not os.path.exists(tool) and not os.path.lexists(f"{home}/bin/hem") and open(f"{home}/.zshrc").read() == "export A=1\nalias x=y\n" and not os.path.exists(f"{home}/.config/hemorrhage"), (code, s.last()[-500:]))
+    check("a throwaway home never reaches the real Homebrew", "/opt/" not in s.all and "/usr/local" not in s.all, s.all[-600:])
     check("settings go to the Trash, logs and other files stay", os.path.exists(f"{home}/.Trash/hemorrhage/whitelist") and os.path.exists(f"{home}/{LOGS}/operations.log") and os.path.exists(f"{home}/bin/other") and os.path.exists(here))
     shutil.rmtree(root)
 
@@ -1164,6 +1165,75 @@ def stopping():
     shutil.rmtree(root)
 
 
+def several_copies():
+    root, home = home_of()
+    mine = call(home, "--version").stdout.split()[-1]
+    curl, link, keg = f"{home}/.local/bin/hemorrhage", f"{home}/brew/bin/hemorrhage", f"{home}/brew/Cellar/hemorrhage"
+    env = {"HOME": home, "PATH": f"{home}/brew/bin:{home}/other:{home}/brew/bin:/usr/bin:/bin"}
+
+    def put(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        shutil.copy(BIN, path)
+
+    def go(path, *args):
+        return subprocess.run([path, *args], text=True, capture_output=True, stdin=subprocess.DEVNULL, env=env)
+
+    def version(path):
+        return subprocess.run([path, "--version"], text=True, capture_output=True).stdout.split()[-1]
+    put(curl)
+    offer(home, says=mine, version=mine)
+    r = go(curl, "update")
+    check("a single copy names no others", r.returncode == 0 and "another copy" not in r.stdout, r.stdout)
+    put(f"{keg}/{mine}/bin/hemorrhage")
+    program(f"{home}/brew/bin/brew", f'#!/bin/sh\necho "$HOMEBREW_NO_AUTOREMOVE $@" >> "{home}/brewed"\n')
+    os.symlink(f"../Cellar/hemorrhage/{mine}/bin/hemorrhage", link)
+    program(f"{home}/other/hemorrhage", f'#!/bin/sh\ntouch "{home}/ran"\necho hemorrhage 5.5.5\n')
+    r = go(curl, "update")
+    check("update names another copy once", r.returncode == 0 and r.stdout.count("another copy") == 1 and f"another copy is at ~/brew/bin/hemorrhage, version {mine}." in r.stdout and "only updates the copy you run" in r.stdout, r.stdout)
+    check("but not a different program of that name", not os.path.exists(f"{home}/ran") and "5.5.5" not in r.stdout, r.stdout)
+    r = go(link, "update")
+    check("and the other copy names this one", r.stdout.count("another copy") == 1 and f"~/.local/bin/hemorrhage, version {mine}." in r.stdout, r.stdout)
+    offer(home)
+    r = go(curl, "update")
+    check("a finished update names it too, and leaves it", r.returncode == 0 and "9.9.9 is ready" in r.stdout and "another copy is at ~/brew/bin/hemorrhage" in r.stdout and version(curl) == "9.9.9" and version(link) == mine, r.stdout)
+
+    text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../packaging/templates/install.sh")).read()
+    for a, b in (("repo", "https://github.com/consolelabs/hemorrhage"), ("tarball", "hemorrhage-macos-arm64.tar.gz"), ("macos", "15")):
+        text = text.replace("{{" + a + "}}", b)
+    os.makedirs(f"{home}/fake")
+    shutil.copy(f"{home}/bin/curl", f"{home}/fake/curl")
+
+    def install(path):
+        return subprocess.run(["/bin/sh"], input=text, text=True, capture_output=True, env={"HOME": home, "PATH": f"{path}:/usr/sbin:/usr/bin:/bin:/sbin"})
+    r = install(f"{home}/fake:{home}/brew/bin:{home}/.local/bin")
+    check("the install script names another copy", r.returncode == 0 and f"another copy is at {link}, version {mine}." in r.stdout and "brew uninstall hemorrhage" in r.stdout and version(curl) == "9.9.9", r.stdout + r.stderr)
+    check("and says when that one starts instead", f"{link} comes first on your path" in r.stdout, r.stdout)
+    r = install(f"{home}/fake:{home}/.local/bin:{home}/brew/bin")
+    check("but not when the new one starts", r.returncode == 0 and "comes first" not in r.stdout and f"another copy is at {link}" in r.stdout, r.stdout + r.stderr)
+
+    put(curl)
+    r = go(curl, "remove", "--dry-run")
+    check("remove lists Homebrew's copy once, and no link", r.stdout.count("brew/") == 1 and "~/brew/Cellar/hemorrhage  Homebrew's copy" in r.stdout and "~/.local/bin/hemorrhage" in r.stdout, r.stdout)
+    check("a throwaway home never reaches the real Homebrew", "/opt/" not in r.stdout and "/usr/local" not in r.stdout, r.stdout)
+    here = BIN
+
+    def remove():
+        put(curl)
+        globals()["BIN"] = curl
+        s = With(home, "remove", env=env)
+        s.until("esc cancel")
+        s.send("\r")
+        code = s.finish()
+        globals()["BIN"] = here
+        return code, s.all
+    code, said = remove()
+    check("a copy Homebrew won't remove is reported", code == 1 and "still there. try brew uninstall --force hemorrhage" in said and os.path.exists(link), (code, said[-600:]))
+    program(f"{home}/brew/bin/brew", f'#!/bin/sh\necho "$HOMEBREW_NO_AUTOREMOVE $@" >> "{home}/brewed"\nrm -r "{keg}" "{link}"\n')
+    code, said = remove()
+    check("remove lets Homebrew remove its copy", code == 0 and not os.path.lexists(link) and not os.path.exists(keg) and not os.path.exists(curl) and open(f"{home}/brewed").read() == "1 uninstall --force hemorrhage\n" * 2, (code, said[-600:]))
+    shutil.rmtree(root)
+
+
 def notices():
     root, home = home_of()
     tool = f"{home}/my tools/hemorrhage"
@@ -1237,7 +1307,7 @@ def notices():
     shutil.rmtree(root)
 
 
-GROUPS = [repeats, macos_files, menus, installers, histories, completions, updates, notices, uninstalls, analyzes, saved_counts, saved_overview, statuses, late_starts, second_thoughts, purged_folders, stopping, one_password, from_the_menu]
+GROUPS = [repeats, macos_files, menus, installers, histories, completions, updates, several_copies, notices, uninstalls, analyzes, saved_counts, saved_overview, statuses, late_starts, second_thoughts, purged_folders, stopping, one_password, from_the_menu]
 if len(sys.argv) > 2 and os.environ.get("GROUP"):
     GROUPS[int(os.environ["GROUP"])]()
     sys.exit(1 if failed else 0)

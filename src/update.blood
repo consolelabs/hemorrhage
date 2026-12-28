@@ -55,6 +55,19 @@ pub fn own_path() -> str needs { hemorrhage.procs.Kernel, std.sys.Fs } {
     std.sys.Fs.resolve(raw) catch { std.sys.IoError { .. } => "" }
 }
 
+pub fn is_ours(path: str) -> bool needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
+    let raw = std.sys.Fs.read_regular_bounded(real, 67108864) catch { std.sys.IoError { .. } => return false }
+    std.text.from_utf8_lossy(raw.view_of()).contains("hemorrhage: see what your Mac can lose")
+}
+
+pub fn places(home: str, real: bool) -> Vec<str> needs { std.sys.Env } {
+    let out = (std.sys.Env.var("PATH") ?? "").split(":")
+    out.push("$home/.local/bin")
+    if real { for d in ["/usr/local/bin", "/opt/homebrew/bin", "/usr/local/opt/hemorrhage/bin", "/opt/homebrew/opt/hemorrhage/bin"] { out.push(d.clone()) } }
+    out
+}
+
 pub fn source_of(path: str) -> str needs { std.sys.Fs } {
     let dir = hemorrhage.rules.split_last(path).0
     if hemorrhage.kit.text("$dir/package.blood").contains("name: \"hemorrhage\"") && hemorrhage.config.is_file("$dir/src/main.blood") { dir } else { "" }
@@ -227,6 +240,24 @@ pub fn next_path(home: str, own: str, newest: str) -> str {
     }
 }
 
+fn others(c: hemorrhage.kit.Ctx, own: str, path: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let out: Vec<str> = []
+    let way = from(own)
+    let seen: Vec<str> = [own.clone(), path.clone()]
+    for d in places(c.home, c.real) {
+        let p = "$d/hemorrhage"
+        if !d.starts_with("/") { continue }
+        let at = std.sys.Fs.resolve(p) catch { std.sys.IoError { .. } => continue }
+        if seen.contains(at) || (way != From.Download && from(at) == way) || !is_ours(at) { continue }
+        seen.push(at.clone())
+        let v = version_at(at)
+        if out.is_empty() { out.push("") }
+        out.push("another copy is at ${hemorrhage.view.short(c.home, p)}${if v.is_empty() { "" } else { ", version $v" }}.")
+    }
+    if !out.is_empty() { out.push(c.look.gray("hem update only updates the copy you run.")) }
+    out
+}
+
 fn upgrade(c: hemorrhage.kit.Ctx, own: str) -> u8 needs { hemorrhage.mac.Sys, hemorrhage.procs.Kernel, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let l = c.look
     let way = from(own)
@@ -241,6 +272,7 @@ fn upgrade(c: hemorrhage.kit.Ctx, own: str) -> u8 needs { hemorrhage.mac.Sys, he
     if !is_newer(newest, hemorrhage.VERSION) {
         let lines: Vec<str> = ["you have the newest version, ${hemorrhage.VERSION}."]
         if way == From.Mise { lines.push(l.gray("mise offers a new version a day after it comes out.")) }
+        for line in others(c, own, own) { lines.push(line.clone()) }
         hemorrhage.kit.summary(l, "update", lines)
         return 0
     }
@@ -255,7 +287,9 @@ fn upgrade(c: hemorrhage.kit.Ctx, own: str) -> u8 needs { hemorrhage.mac.Sys, he
     let log = hemorrhage.journal.plain(c.home, "update")
     log.row("UPDATED", path, "updated to $newest")
     log.save(1, 0)
-    hemorrhage.kit.summary(l, "update complete", ["hemorrhage $newest is ready.", l.gray(hemorrhage.view.short(c.home, path))])
+    let lines: Vec<str> = ["hemorrhage $newest is ready.", l.gray(hemorrhage.view.short(c.home, path))]
+    for line in others(c, own, path) { lines.push(line.clone()) }
+    hemorrhage.kit.summary(l, "update complete", lines)
     0
 }
 
